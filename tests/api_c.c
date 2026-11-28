@@ -67,6 +67,12 @@ static void check_types(void)
     CHECK(sizeof(vgl_context_create_info) == 72);
     CHECK(offsetof(vgl_context_create_info, gpu_budget) == 64);
     CHECK(sizeof(vgl_pack_create_info) == 16);
+    CHECK(sizeof(vgl_generator_pack_create_info) == 48);
+    CHECK(offsetof(vgl_generator_pack_create_info, min_height) == 16);
+    CHECK(offsetof(vgl_generator_pack_create_info, generator) == 40);
+    CHECK(sizeof(vgl_generator_interface) == 8 + 3 * sizeof(void*));
+    CHECK(sizeof(vgl_generator_request) == 24 + 3 * sizeof(void*));
+    CHECK(offsetof(vgl_generator_request, positions) == 24);
     CHECK(sizeof(vgl_update_info) == 16);
     CHECK(sizeof(vgl_context_statistics) == 168);
     CHECK(offsetof(vgl_context_statistics, textures_waiting) == 72);

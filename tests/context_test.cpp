@@ -1532,3 +1532,321 @@ TEST_CASE(selection_and_meshes_survive_allocation_failures)
         }
     }
 }
+
+namespace
+{
+
+// A deterministic terrain generator: a smooth function of the position, which records what it
+// was asked and gave.
+struct test_generator
+{
+    std::mutex mutex;
+    std::map<std::uint64_t, std::vector<vgl_dvec3>> positions; // By tile key.
+    std::map<std::uint64_t, std::vector<float>> parents;       // Empty without parent heights.
+    std::map<std::uint64_t, std::vector<float>> outputs;
+    int destroyed = 0;
+    float overwrite = 0.0f; // When non-zero, every height is this.
+    vgl_generator_interface table{VGL_GENERATOR_INTERFACE_VERSION, 0, this, &generate, &destroy};
+
+    static double surface(const vgl_dvec3& p)
+    {
+        return 300.0 * std::sin(p.x / 1.6e5) * std::cos(p.y / 2.1e5) + 100.0 * std::sin(p.z / 9e4);
+    }
+
+    static vgl_result generate(void* user_data, const vgl_generator_request* r, float* out)
+    {
+        auto* self = static_cast<test_generator*>(user_data);
+        const std::size_t count =
+            static_cast<std::size_t>(r->samples_per_side) * r->samples_per_side;
+        for (std::size_t k = 0; k < count; ++k)
+        {
+            out[k] = self->overwrite != 0.0f ? self->overwrite
+                                             : static_cast<float>(surface(r->positions[k]));
+        }
+        const std::uint64_t key = tile_key({r->level, r->x, r->y});
+        const std::lock_guard<std::mutex> lock(self->mutex);
+        self->positions[key].assign(r->positions, r->positions + count);
+        self->outputs[key].assign(out, out + count);
+        if (r->parent_heights != nullptr)
+        {
+            self->parents[key].assign(r->parent_heights, r->parent_heights + count);
+        }
+        else
+        {
+            self->parents[key].clear();
+        }
+        return VGL_RESULT_SUCCESS;
+    }
+
+    static void destroy(void* user_data) { ++static_cast<test_generator*>(user_data)->destroyed; }
+};
+
+vgl_generator_pack_create_info generator_info(test_generator& g, std::uint32_t max_level = 4)
+{
+    vgl_generator_pack_create_info info{};
+    info.struct_size = sizeof(info);
+    info.max_level = max_level;
+    info.min_height = -500.0;
+    info.max_height = 500.0;
+    info.attribution = "Generated";
+    info.generator = &g.table;
+    return info;
+}
+
+bool same(const vgl_dvec3& a, const vgl_dvec3& b)
+{
+    return a.x == b.x && a.y == b.y && a.z == b.z;
+}
+
+} // namespace
+
+TEST_CASE(generator_packs_validate_their_input)
+{
+    vgl_context* ctx = nullptr;
+    vgl_context_create_info cinfo = context_info();
+    REQUIRE(vgl_context_create(&cinfo, &ctx) == VGL_RESULT_SUCCESS);
+    test_generator g;
+    vgl_pack* p = nullptr;
+    vgl_generator_pack_create_info info = generator_info(g);
+    CHECK_EQ(vgl_generator_pack_create(ctx, &info, nullptr), VGL_RESULT_INVALID_ARGUMENT);
+    CHECK_EQ(vgl_generator_pack_create(nullptr, &info, &p), VGL_RESULT_INVALID_ARGUMENT);
+    CHECK_EQ(vgl_generator_pack_create(ctx, nullptr, &p), VGL_RESULT_INVALID_ARGUMENT);
+    const auto fails = [&](const vgl_generator_pack_create_info& bad, vgl_result expected) {
+        CHECK_EQ(vgl_generator_pack_create(ctx, &bad, &p), expected);
+        CHECK(p == nullptr);
+    };
+    info.max_level = 29;
+    fails(info, VGL_RESULT_INVALID_ARGUMENT);
+    info = generator_info(g);
+    info.tile_size = 128;
+    fails(info, VGL_RESULT_INVALID_ARGUMENT);
+    info = generator_info(g);
+    info.min_height = 1.0;
+    info.max_height = 0.0;
+    fails(info, VGL_RESULT_INVALID_ARGUMENT);
+    info = generator_info(g);
+    info.max_height = std::numeric_limits<double>::infinity();
+    fails(info, VGL_RESULT_INVALID_ARGUMENT);
+    info = generator_info(g);
+    info.generator = nullptr;
+    fails(info, VGL_RESULT_INVALID_ARGUMENT);
+    vgl_generator_interface table = g.table;
+    table.generate = nullptr;
+    info = generator_info(g);
+    info.generator = &table;
+    fails(info, VGL_RESULT_INVALID_ARGUMENT);
+    table = g.table;
+    table.version = 2;
+    fails(info, VGL_RESULT_VERSION_MISMATCH);
+    CHECK_EQ(g.destroyed, 0);
+
+    // A valid one is ready at once, and widens the context's height range.
+    info = generator_info(g);
+    REQUIRE(vgl_generator_pack_create(ctx, &info, &p) == VGL_RESULT_SUCCESS);
+    CHECK_EQ(state_of(p), VGL_PACK_STATE_READY);
+    double lo = 0.0;
+    double hi = 0.0;
+    CHECK_EQ(vgl_context_height_range_get(ctx, &lo, &hi), VGL_RESULT_SUCCESS);
+    CHECK_EQ(lo, -500.0);
+    CHECK_EQ(hi, 500.0);
+    CHECK_EQ(vgl_pack_destroy(p), VGL_RESULT_SUCCESS);
+    CHECK_EQ(g.destroyed, 1);
+    CHECK_EQ(vgl_context_destroy(ctx), VGL_RESULT_SUCCESS);
+}
+
+TEST_CASE(generated_tiles_answer_queries_and_share_their_edges)
+{
+    test_allocator memory;
+    test_generator g;
+    {
+        vgl_context_create_info cinfo = context_info();
+        cinfo.allocator = &memory.table;
+        vgl_context* ctx = nullptr;
+        REQUIRE(vgl_context_create(&cinfo, &ctx) == VGL_RESULT_SUCCESS);
+        vgl_pack* p = nullptr;
+        const vgl_generator_pack_create_info info = generator_info(g);
+        REQUIRE(vgl_generator_pack_create(ctx, &info, &p) == VGL_RESULT_SUCCESS);
+        const ellipsoid e;
+
+        // Heights are the generator's surface, interpolated between samples 10 km apart at the
+        // deepest level.
+        const std::vector<tile_id> tiles = {{4, 5, 3}, {4, 6, 3}, {4, 31, 3}, {4, 0, 3}, {4, 9, 0}};
+        for (const tile_id& t : tiles)
+        {
+            const position at = inside(t);
+            double h = 0.0;
+            REQUIRE(query(ctx, at, h) == VGL_RESULT_SUCCESS);
+            const dvec3 x = e.to_ecef({to_radians(at.lat), to_radians(at.lon), 0.0});
+            CHECK_NEAR(h, test_generator::surface(x.to_c()), 0.2);
+        }
+
+        const std::uint32_t n = 129;
+        const auto edge_matches = [&](const tile_id& west, const tile_id& east) {
+            const auto& a = g.positions.at(tile_key(west));
+            const auto& b = g.positions.at(tile_key(east));
+            const auto& ha = g.outputs.at(tile_key(west));
+            const auto& hb = g.outputs.at(tile_key(east));
+            bool ok = true;
+            for (std::uint32_t j = 0; j < n; ++j)
+            {
+                const std::size_t ka = static_cast<std::size_t>(j) * n + n - 1;
+                const std::size_t kb = static_cast<std::size_t>(j) * n;
+                ok = ok && same(a[ka], b[kb]) && ha[ka] == hb[kb];
+            }
+            return ok;
+        };
+        // Neighbours have exactly the same inputs on their shared edge, across the antimeridian
+        // too.
+        CHECK(edge_matches({4, 5, 3}, {4, 6, 3}));
+        CHECK(edge_matches({4, 31, 3}, {4, 0, 3}));
+        // A pole row is one point on the axis.
+        const auto& polar = g.positions.at(tile_key({4, 9, 0}));
+        for (std::uint32_t i = 0; i < n; ++i)
+        {
+            CHECK(polar[i].x == 0.0 && polar[i].y == 0.0 && polar[i].z == e.semi_minor_axis());
+        }
+
+        // Level 0 has no parent heights; deeper levels have the parent's, which on the
+        // parent's samples are its heights to within its quantization.
+        CHECK(g.parents.at(tile_key({0, 0, 0})).empty());
+        const tile_id child{4, 5, 3};
+        const tile_id parent = tile_parent(child);
+        const auto& ph = g.parents.at(tile_key(child));
+        const auto& out = g.outputs.at(tile_key(parent));
+        REQUIRE(ph.size() == static_cast<std::size_t>(n) * n);
+        double worst = 0.0;
+        for (std::uint32_t j = 0; j < n; j += 2)
+        {
+            for (std::uint32_t i = 0; i < n; i += 2)
+            {
+                const std::uint32_t px = (child.x & 1u) * (n - 1) / 2 + i / 2;
+                const std::uint32_t py = (child.y & 1u) * (n - 1) / 2 + j / 2;
+                const double d = static_cast<double>(ph[static_cast<std::size_t>(j) * n + i]) -
+                                 out[static_cast<std::size_t>(py) * n + px];
+                worst = std::max(worst, std::fabs(d));
+            }
+        }
+        CHECK(worst < 0.02);
+
+        CHECK_EQ(vgl_pack_destroy(p), VGL_RESULT_SUCCESS);
+        CHECK_EQ(g.destroyed, 1);
+        CHECK_EQ(vgl_context_destroy(ctx), VGL_RESULT_SUCCESS);
+    }
+    CHECK_EQ(memory.live.load(), 0);
+}
+
+TEST_CASE(generated_heights_are_clamped_and_bad_tiles_fail)
+{
+    vgl_context* ctx = nullptr;
+    vgl_context_create_info cinfo = context_info();
+    REQUIRE(vgl_context_create(&cinfo, &ctx) == VGL_RESULT_SUCCESS);
+    test_generator g;
+    g.overwrite = 1.0e6f; // Above the declared range.
+    vgl_pack* p = nullptr;
+    const vgl_generator_pack_create_info info = generator_info(g, 0);
+    REQUIRE(vgl_generator_pack_create(ctx, &info, &p) == VGL_RESULT_SUCCESS);
+    double h = 0.0;
+    REQUIRE(query(ctx, {10.0, 20.0}, h) == VGL_RESULT_SUCCESS);
+    CHECK_NEAR(h, 500.0, 1e-3);
+    CHECK_EQ(vgl_pack_destroy(p), VGL_RESULT_SUCCESS);
+
+    g.overwrite = std::numeric_limits<float>::quiet_NaN();
+    REQUIRE(vgl_generator_pack_create(ctx, &info, &p) == VGL_RESULT_SUCCESS);
+    CHECK(query(ctx, {10.0, 20.0}, h) != VGL_RESULT_SUCCESS);
+    CHECK_EQ(vgl_pack_destroy(p), VGL_RESULT_SUCCESS);
+    CHECK_EQ(g.destroyed, 2);
+    CHECK_EQ(vgl_context_destroy(ctx), VGL_RESULT_SUCCESS);
+}
+
+TEST_CASE(generators_are_destroyed_after_their_last_task)
+{
+    test_allocator memory;
+    manual_tasks tasks;
+    test_generator g;
+    test_generator other;
+    {
+        vgl_context_create_info cinfo = context_info();
+        cinfo.allocator = &memory.table;
+        cinfo.tasks = &tasks.table;
+        vgl_context* ctx = nullptr;
+        REQUIRE(vgl_context_create(&cinfo, &ctx) == VGL_RESULT_SUCCESS);
+        vgl_pack* p = nullptr;
+        vgl_generator_pack_create_info info = generator_info(g);
+        REQUIRE(vgl_generator_pack_create(ctx, &info, &p) == VGL_RESULT_SUCCESS);
+        double h = 0.0;
+        CHECK_EQ(vgl_context_height_query(ctx, 0.1, 0.2, VGL_HEIGHT_REFERENCE_ELLIPSOID, &h),
+                 VGL_RESULT_NOT_READY);
+        REQUIRE(tasks.queued.size() == 1u); // Level 0 is being generated.
+
+        // Destroyed while its task waits: the generator stays until the task is back.
+        CHECK_EQ(vgl_pack_destroy(p), VGL_RESULT_SUCCESS);
+        CHECK_EQ(g.destroyed, 0);
+        tasks.run_all();
+        CHECK_EQ(g.destroyed, 0);
+        REQUIRE(vgl_context_update(ctx, nullptr) == VGL_RESULT_SUCCESS);
+        CHECK_EQ(g.destroyed, 1);
+
+        // One whose task never comes back goes with the context.
+        info.generator = &other.table;
+        REQUIRE(vgl_generator_pack_create(ctx, &info, &p) == VGL_RESULT_SUCCESS);
+        CHECK_EQ(vgl_context_height_query(ctx, 0.1, 0.2, VGL_HEIGHT_REFERENCE_ELLIPSOID, &h),
+                 VGL_RESULT_NOT_READY);
+        CHECK_EQ(vgl_pack_destroy(p), VGL_RESULT_SUCCESS);
+        CHECK_EQ(other.destroyed, 0);
+        CHECK_EQ(vgl_context_destroy(ctx), VGL_RESULT_SUCCESS);
+        CHECK_EQ(other.destroyed, 1);
+        tasks.run_all(); // The queued task finds the context gone and frees itself.
+    }
+    CHECK_EQ(g.destroyed, 1);
+    CHECK_EQ(memory.live.load(), 0);
+}
+
+TEST_CASE(generated_terrain_is_selected_and_meshed)
+{
+    manual_tasks tasks;
+    test_generator g;
+    vgl_context_create_info cinfo = context_info();
+    cinfo.tasks = &tasks.table;
+    vgl_context* ctx = nullptr;
+    REQUIRE(vgl_context_create(&cinfo, &ctx) == VGL_RESULT_SUCCESS);
+    vgl_pack* p = nullptr;
+    const vgl_generator_pack_create_info info = generator_info(g, 7);
+    REQUIRE(vgl_generator_pack_create(ctx, &info, &p) == VGL_RESULT_SUCCESS);
+    vgl_view v = camera_over(45.0, 7.0, 30000.0);
+    REQUIRE(vgl_context_view_set(ctx, &v) == VGL_RESULT_SUCCESS);
+
+    // Generation jobs are capped per update, like reads, and run on the tasks.
+    std::size_t most = 0;
+    for (int i = 0; i < 200; ++i)
+    {
+        REQUIRE(vgl_context_update(ctx, nullptr) == VGL_RESULT_SUCCESS);
+        most = std::max(most, static_cast<std::size_t>(ctx->generating));
+        tasks.run_all();
+    }
+    CHECK(most > 1);
+    CHECK(most <= max_outstanding_generations);
+
+    // The tiles under the camera are generated down to the deepest level, and drawn from
+    // meshes of their own heights.
+    const tile_id deepest = tile_at(45.0, 7.0, 7);
+    bool selected = false;
+    for (const selected_tile& s : ctx->selected)
+    {
+        selected = selected || (s.id == deepest && s.source == deepest && s.pack_id != 0);
+    }
+    CHECK(selected);
+    const gpu_resource* m = mesh_of(ctx, deepest);
+    REQUIRE(m != nullptr);
+    CHECK(m->source == deepest);
+    const ellipsoid e;
+    for (std::uint32_t k = 0; k < m->grid; k += 16)
+    {
+        const position at = mesh_position(deepest, m->grid, k, k);
+        const dvec3 x = e.to_ecef({to_radians(at.lat), to_radians(at.lon), 0.0});
+        CHECK_NEAR(mesh_height(*m, k, k), test_generator::surface(x.to_c()), 0.05);
+    }
+    CHECK_EQ(vgl_pack_destroy(p), VGL_RESULT_SUCCESS);
+    CHECK_EQ(vgl_context_destroy(ctx), VGL_RESULT_SUCCESS);
+    tasks.run_all();
+    CHECK_EQ(g.destroyed, 1);
+}

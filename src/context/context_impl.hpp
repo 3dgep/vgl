@@ -87,7 +87,17 @@ struct tile_state
     }
 };
 
-// Decoding of one elevation or geoid tile, on a task thread or in vgl_context_update.
+// A host's terrain generator (vgl_generator_pack_create). It outlives its pack until its
+// last job is back, so that destroy is called only when no call is running.
+struct generator_state
+{
+    vgl_generator_interface table{};
+    std::uint32_t jobs = 0; // Generation jobs not back yet; only the context's thread counts.
+    bool orphaned = false;  // Its pack is destroyed.
+};
+
+// Decoding of one elevation or geoid tile, or generating one, on a task thread or in
+// vgl_context_update.
 struct decode_job : async_item
 {
     decode_job() noexcept : async_item(kind::task) {}
@@ -106,8 +116,26 @@ struct decode_job : async_item
     double min_height = 0.0;
     double max_height = 0.0;
 
-    // Decodes bytes into q and finds the height range, then frees the bytes and scratch.
+    // Generating: the generator, whose table the job keeps a copy of, the tile, and what the
+    // request needs. heights and the request's arrays are allocated before the job runs.
+    generator_state* generator = nullptr;
+    vgl_generator_interface table{};
+    tile_id id;
+    ellipsoid shape;
+    std::uint32_t max_level = 0;
+    double declared_min = 0.0;
+    double declared_max = 0.0;
+    buffer<float> parent;  // The parent's heights at the samples; empty at level 0.
+    buffer<float> heights; // The generator's output.
+    buffer<vgl_dvec3> positions;
+    buffer<vgl_geodetic> latlon;
+
+    // Decodes bytes into q, or generates the tile, and finds the height range, then frees the
+    // bytes, scratch and the request's arrays.
     void run() noexcept;
+
+    // The generating part of run.
+    void generate() noexcept;
 };
 
 // Building of one tile mesh, on a task thread or in vgl_context_update. Everything it needs
@@ -321,6 +349,39 @@ struct height_range
 // and the ellipsoid's, where no pack has data.
 [[nodiscard]] height_range terrain_height_range(const vgl_context& ctx) noexcept;
 
+// A generator's tile (generator.cpp), as find_tile gives it for a pack's: starts generating it,
+// after its parent, when start is set.
+[[nodiscard]] availability find_generated(vgl_context& ctx,
+                                          vgl_pack& p,
+                                          const tile_id& t,
+                                          tile_state*& out,
+                                          vgl_result& error,
+                                          bool start) noexcept;
+
+// Copies length characters of s into out, null-terminated.
+[[nodiscard]] bool
+copy_string(const allocator& a, const char* s, std::size_t length, buffer<char>& out) noexcept;
+
+// Inserts a pack into the context's list, highest priority first and, among equal priorities,
+// latest first.
+[[nodiscard]] bool insert_pack(vgl_context& ctx, vgl_pack* p) noexcept;
+
+// Runs a decode job on a task thread (context.cpp), the function submitted for it.
+void decode_task(void* data) noexcept;
+
+// Frees a decode job and releases its reference to the core.
+void free_job(const allocator& a, decode_job* job) noexcept;
+
+// Called on the context's thread for each generation job that is back or dropped: destroys
+// its generator once that has no pack and no jobs.
+void generator_job_done(vgl_context& ctx, generator_state* g) noexcept;
+
+// Destroys a generator: calls its destroy entry and frees it.
+void destroy_generator(vgl_context& ctx, generator_state* g) noexcept;
+
+// Generation jobs selection may have outstanding at once.
+inline constexpr std::uint32_t max_outstanding_generations = 16;
+
 // Selects tiles for the context's view and starts the reads they need.
 void select_tiles(vgl_context& ctx) noexcept;
 
@@ -391,6 +452,7 @@ struct vgl_pack
     vgl::internal::u64_map<vgl::internal::shard_state> shards;
     vgl::internal::u64_map<vgl::internal::tile_state> tiles;
     vgl::internal::u64_map<vgl::internal::texture_state> textures; // Imagery, by tile key.
+    vgl::internal::generator_state* generator = nullptr;           // A generator's pack; else null.
     // When its data was last in view, for attribution: the update in which selected tiles last
     // wanted its imagery, and the frame that last drew it.
     std::uint64_t imagery_wanted = 0;
@@ -411,9 +473,9 @@ struct vgl_frame
 struct vgl_context
 {
     explicit vgl_context(const vgl::internal::allocator& a) noexcept
-        : memory(a), decompressor(a), outstanding(a), packs(a), pending(a), selected(a),
-          prefetched(a), wanted(a), boxes(a), meshes(a), resources(a), index_lists(a), drawn(a),
-          frame_destroys(a), frame_index_lists(a), frame_meshes(a), frame_textures(a),
+        : memory(a), decompressor(a), outstanding(a), packs(a), pending(a), generators(a),
+          selected(a), prefetched(a), wanted(a), boxes(a), meshes(a), resources(a), index_lists(a),
+          drawn(a), frame_destroys(a), frame_index_lists(a), frame_meshes(a), frame_textures(a),
           frame_draw(a), frame_layers(a), frame_index_lists_strided(a), frame_meshes_strided(a),
           frame_textures_strided(a), frame_layers_strided(a), frame_offered(a), frame_selected(a),
           frame_drawn(a), frame_tiles(a), frame_ready(a), frame_counts(a), frame_owner(a),
@@ -442,6 +504,9 @@ struct vgl_context
     // order, whose nodata samples another pack filled, are built again.
     std::uint64_t terrain_generation = 0;
     vgl::internal::vector<vgl::internal::decode_job*> pending; // Waiting for an update to decode.
+    // Terrain generators, also those whose packs are gone while their last jobs run.
+    vgl::internal::vector<vgl::internal::generator_state*> generators;
+    std::uint32_t generating = 0; // Generation jobs outstanding.
     std::uint64_t frame = 1;
 
     bool has_view = false;

@@ -21,6 +21,12 @@ The pack format has its own version number, independent of the library version.
   Earth's range, and readers of 1.0 read packs of 1.1.
 - The baker's `ellipsoid` setting bakes packs of other planets, such as a sphere for Mars, from
   sources in their own geographic coordinates.
+- Terrain generators (`vgl_generator_pack_create`, `vgl_generator_interface`, and in C++
+  `vgl::generator` and `vgl::pack::create_generated`): elevation tiles that the host's code
+  computes on the task interface instead of reading them from a pack, such as a procedural
+  planet, down to level 28. A generator's pack is a layer like an elevation pack. Each request
+  has its samples' positions from the global grid, so shared edges get the same inputs, and
+  beyond level 0 the parent's heights, so that a generator can add only the finer detail.
 
 ## [1.1.0] - 2026-11-28
 

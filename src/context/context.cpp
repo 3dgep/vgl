@@ -42,6 +42,8 @@ const char* result_name(vgl_result r) noexcept
     return name;
 }
 
+} // namespace
+
 bool copy_string(const allocator& a, const char* s, std::size_t length, buffer<char>& out) noexcept
 {
     if (!out.allocate(a, length + 1))
@@ -75,6 +77,11 @@ bool insert_pack(vgl_context& ctx, vgl_pack* p) noexcept
     return true;
 }
 
+namespace
+{
+
+namespace pk = pack;
+
 vgl_pack* find_pack(vgl_context& ctx, std::uint32_t id) noexcept
 {
     for (vgl_pack* p : ctx.packs)
@@ -91,13 +98,6 @@ void free_request(vgl_context& ctx, vgl_io_request* request) noexcept
 {
     ctx.memory.destroy(request);
     ctx.core->release();
-}
-
-void free_job(const allocator& a, decode_job* job) noexcept
-{
-    async_core* core = job->core;
-    a.destroy(job);
-    core->release();
 }
 
 // Starts reading base + "/" + relative. Returns VGL_RESULT_OUT_OF_MEMORY if the request could
@@ -327,22 +327,6 @@ void fail_tile(vgl_context& ctx,
                 result_name(why));
 }
 
-void decode_task(void* data) noexcept
-{
-    auto* job = static_cast<decode_job*>(data);
-    async_core* core = job->core;
-    if (!core->begin_task())
-    {
-        free_job(core->memory(), job);
-        return;
-    }
-    job->run();
-    if (!core->end_task(job))
-    {
-        free_job(core->memory(), job);
-    }
-}
-
 void handle_tile(vgl_context& ctx, vgl_pack& p, tile_state& t, vgl_io_request& r) noexcept
 {
     const std::uint64_t key = r.target.tile_key;
@@ -476,6 +460,7 @@ void handle_decoded(vgl_context& ctx, decode_job* job) noexcept
     {
         if (job->result == VGL_RESULT_SUCCESS)
         {
+            t->header = job->header; // A generated tile's is made by its job.
             t->q = std::move(job->q);
             t->min_height = job->min_height;
             t->max_height = job->max_height;
@@ -489,10 +474,20 @@ void handle_decoded(vgl_context& ctx, decode_job* job) noexcept
         }
         else
         {
-            fail_tile(ctx, *p, *t, job->tile_key, job->result, "decoding it failed");
+            fail_tile(ctx,
+                      *p,
+                      *t,
+                      job->tile_key,
+                      job->result,
+                      job->generator != nullptr ? "generating it failed" : "decoding it failed");
         }
     }
+    generator_state* g = job->generator;
     free_job(ctx.memory, job);
+    if (g != nullptr)
+    {
+        generator_job_done(ctx, g);
+    }
 }
 
 void process_completions(vgl_context& ctx) noexcept
@@ -575,6 +570,29 @@ void evict(vgl_context& ctx) noexcept
 
 } // namespace
 
+void free_job(const allocator& a, decode_job* job) noexcept
+{
+    async_core* core = job->core;
+    a.destroy(job);
+    core->release();
+}
+
+void decode_task(void* data) noexcept
+{
+    auto* job = static_cast<decode_job*>(data);
+    async_core* core = job->core;
+    if (!core->begin_task())
+    {
+        free_job(core->memory(), job);
+        return;
+    }
+    job->run();
+    if (!core->end_task(job))
+    {
+        free_job(core->memory(), job);
+    }
+}
+
 availability find_tile(vgl_context& ctx,
                        vgl_pack& p,
                        const tile_id& t,
@@ -582,6 +600,10 @@ availability find_tile(vgl_context& ctx,
                        vgl_result& error,
                        bool start) noexcept
 {
+    if (p.generator != nullptr)
+    {
+        return find_generated(ctx, p, t, out, error, start);
+    }
     const pk::layer_description& l = p.manifest.layer();
     if (t.level < l.min_level || t.level > l.max_level)
     {
@@ -787,6 +809,11 @@ bool sample_geoid(vgl_context& ctx, double lat, double lon, double& out) noexcep
 
 void decode_job::run() noexcept
 {
+    if (generator != nullptr)
+    {
+        generate();
+        return;
+    }
     zstd_decompressor* d = core->acquire_decompressor();
     if (d == nullptr)
     {
@@ -955,8 +982,13 @@ extern "C" VGL_API vgl_result vgl_pack_destroy(vgl_pack* pack)
     {
         if (ctx.pending[i]->pack_id == p->id)
         {
+            generator_state* g = ctx.pending[i]->generator;
             free_job(ctx.memory, ctx.pending[i]);
             ctx.pending.erase_unordered(i);
+            if (g != nullptr)
+            {
+                generator_job_done(ctx, g);
+            }
         }
     }
     p->tiles.for_each([&](std::uint64_t, tile_state& t) {
@@ -983,6 +1015,15 @@ extern "C" VGL_API vgl_result vgl_pack_destroy(vgl_pack* pack)
     if (ctx.geoid == p)
     {
         ctx.geoid = nullptr;
+    }
+    if (generator_state* g = p->generator; g != nullptr)
+    {
+        // Destroyed now, or when its last job running on a task thread is back.
+        g->orphaned = true;
+        if (g->jobs == 0)
+        {
+            destroy_generator(ctx, g);
+        }
     }
     ctx.memory.destroy(p);
     return VGL_RESULT_SUCCESS;
@@ -1042,6 +1083,11 @@ extern "C" VGL_API vgl_result vgl_context_destroy(vgl_context* context)
         free_job(ctx->memory, job);
     }
     ctx->pending.clear();
+    // No task runs any more: the generators whose last jobs did not come back go now.
+    while (!ctx->generators.empty())
+    {
+        destroy_generator(*ctx, ctx->generators[ctx->generators.size() - 1]);
+    }
     // Reads still with the host free themselves when completed.
     if (ctx->io.cancel != nullptr)
     {

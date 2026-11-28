@@ -339,14 +339,16 @@ void start_requests(vgl_context& ctx) noexcept
     });
     for (const load_request& r : w)
     {
-        if (ctx.outstanding.size() >= max_outstanding_reads)
-        {
-            break;
-        }
         for (vgl_pack* p : ctx.packs)
         {
             if (p->id == r.pack_id)
             {
+                // Reads and generation jobs each have their own cap.
+                if (p->generator != nullptr ? ctx.generating >= max_outstanding_generations
+                                            : ctx.outstanding.size() >= max_outstanding_reads)
+                {
+                    break;
+                }
                 tile_state* t = nullptr;
                 vgl_result error = VGL_RESULT_SUCCESS;
                 static_cast<void>(find_tile(ctx, *p, r.id, t, error, true));

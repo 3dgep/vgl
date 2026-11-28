@@ -34,6 +34,49 @@ enum class height_reference : std::int32_t
     mean_sea_level = VGL_HEIGHT_REFERENCE_MEAN_SEA_LEVEL,
 };
 
+// Base class for terrain generators (vgl_generator_interface). Derive from it and pass
+// c_interface() as vgl_generator_pack_create_info::generator. The object must stay alive until
+// on_destroy is called, after its pack is destroyed.
+class generator
+{
+public:
+    generator() = default;
+    generator(const generator&) = delete;
+    generator& operator=(const generator&) = delete;
+    generator(generator&&) = delete;
+    generator& operator=(generator&&) = delete;
+    virtual ~generator() = default;
+
+    // Fills out_heights with the height of each of the request's samples; see
+    // vgl_generator_interface::generate. Called on task threads, several at once. Must not
+    // throw.
+    virtual result generate(const vgl_generator_request& request, float* out_heights) noexcept = 0;
+
+    // Called once, when the library no longer uses the generator, on the context's thread.
+    virtual void on_destroy() noexcept {}
+
+    // C table whose entries forward to this object.
+    [[nodiscard]] vgl_generator_interface c_interface() noexcept
+    {
+        vgl_generator_interface table{};
+        table.version = VGL_GENERATOR_INTERFACE_VERSION;
+        table.user_data = this;
+        table.generate = &generate_thunk;
+        table.destroy = &destroy_thunk;
+        return table;
+    }
+
+private:
+    static vgl_result
+    generate_thunk(void* user_data, const vgl_generator_request* request, float* out_heights)
+    {
+        return static_cast<vgl_result>(
+            static_cast<generator*>(user_data)->generate(*request, out_heights));
+    }
+
+    static void destroy_thunk(void* user_data) { static_cast<generator*>(user_data)->on_destroy(); }
+};
+
 // A height from context::height_query. status is result::success when the height is final,
 // or result::not_ready while finer data loads; height is NaN until any data has loaded.
 struct height_sample
@@ -321,6 +364,19 @@ public:
         info.uri = uri;
         info.priority = priority;
         return create(owner, info);
+    }
+
+    // Adds a terrain generator's pack to a context; see vgl_generator_pack_create.
+    [[nodiscard]] static expected<pack>
+    create_generated(context& owner, const vgl_generator_pack_create_info& info) noexcept
+    {
+        vgl_pack* handle = nullptr;
+        const auto r = static_cast<result>(vgl_generator_pack_create(owner.get(), &info, &handle));
+        if (failed(r))
+        {
+            return unexpected(r);
+        }
+        return pack(handle);
     }
 
     [[nodiscard]] vgl_pack* get() const noexcept { return handle_; }

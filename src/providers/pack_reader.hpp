@@ -40,6 +40,16 @@ public:
                                           zstd_decompressor& decompressor,
                                           manifest& out) noexcept;
 
+    // The manifest of a terrain generator's pack (vgl_generator_pack_create): a layer without
+    // shards or metadata, whose tiles the generator fills.
+    [[nodiscard]] static manifest generated(const layer_description& layer) noexcept
+    {
+        manifest m;
+        m.minor_version_ = vgl::internal::pack::minor_version;
+        m.layer_ = layer;
+        return m;
+    }
+
     [[nodiscard]] std::uint16_t minor_version() const noexcept { return minor_version_; }
     [[nodiscard]] const layer_description& layer() const noexcept { return layer_; }
 

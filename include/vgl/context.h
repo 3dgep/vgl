@@ -460,6 +460,133 @@ VGL_API vgl_result vgl_pack_opacity_set(vgl_pack* pack, float opacity);
 VGL_API vgl_result vgl_pack_opacity_get(const vgl_pack* pack, float* out_opacity);
 
 /* ---------------------------------------------------------------------------------------- */
+/* Terrain generators                                                                       */
+/* ---------------------------------------------------------------------------------------- */
+
+/**
+ * One tile a terrain generator fills (design document, section 7.7). The library fills it in;
+ * the generator reads it during the call only.
+ *
+ * The tile's samples, plus border samples around them on each side, form a grid of
+ * samples_per_side × samples_per_side, rows from the north, each row from the west. Each
+ * sample's position comes from its index in the level's global grid, so a sample that two
+ * tiles share has exactly the same position in both, and longitude -180 stands for 180.
+ */
+typedef struct vgl_generator_request
+{
+    uint32_t struct_size; /**< Set by the library; fields beyond it are absent. */
+    uint32_t level;       /**< The tile's level, column and row (docs/pack-format.md). */
+    uint32_t x;
+    uint32_t y;
+    /** Samples per side of the grid: the tile's samples, plus twice the border. */
+    uint32_t samples_per_side;
+    /** Samples beyond the tile on each side. 0 in this version; later versions may ask for a
+     * border, for normals at the tile's edges, so generators must honour it. */
+    uint32_t border;
+    /** Each sample's point on the ellipsoid, in ECEF metres. The poles are exactly on the axis,
+     * so that every sample of a pole row has the same position. */
+    const vgl_dvec3* positions;
+    /** Each sample's latitude and longitude in radians, with a height of 0. */
+    const vgl_geodetic* geodetic;
+    /** The parent tile's heights, interpolated to each sample, in metres; null at level 0.
+     * A generator may add only the detail finer than the parent's spacing to them, rather
+     * than evaluate every scale again; along a shared edge they use only the parents' shared
+     * edge, so edges still match. */
+    const float* parent_heights;
+} vgl_generator_request;
+
+#define VGL_GENERATOR_INTERFACE_VERSION 1
+
+/**
+ * A host's terrain generator: elevation tiles computed in the host's code instead of read
+ * from a pack, such as a procedural planet.
+ */
+typedef struct vgl_generator_interface
+{
+    uint32_t version; /**< VGL_GENERATOR_INTERFACE_VERSION */
+    uint32_t reserved;
+    void* user_data;
+
+    /**
+     * Fills out_heights with the height of each sample of the request, in metres above the
+     * ellipsoid, finite and within the range the generator declared (heights outside it are
+     * clamped to it). Returns VGL_RESULT_SUCCESS, or another result to fail the tile, which
+     * is then drawn from its parent; VGL_RESULT_OUT_OF_MEMORY generates it again when next
+     * needed.
+     *
+     * The same request must always give the same heights: tiles are generated again after
+     * eviction, and neighbours must agree on their shared samples.
+     *
+     * Thread safety: task thread, several calls at once; or, without a task interface, inside
+     * vgl_context_update. It must not call the library on the context.
+     */
+    vgl_result (*generate)(void* user_data,
+                           const vgl_generator_request* request,
+                           float* out_heights);
+
+    /**
+     * Optional. Called once, when the library no longer uses the generator: after its pack is
+     * destroyed and its last call has returned, or while the context is destroyed.
+     *
+     * Thread safety: the context's thread, inside vgl_pack_destroy, vgl_context_update or
+     * vgl_context_destroy.
+     */
+    void (*destroy)(void* user_data);
+} vgl_generator_interface;
+
+/** Creation parameters of a generator's pack. Zero-initialize, set struct_size, then fill in. */
+typedef struct vgl_generator_pack_create_info
+{
+    uint32_t struct_size;
+    /** As for vgl_pack_create_info: packs of higher priority win where they have data. */
+    int32_t priority;
+    /** The deepest level the generator fills, at most 28. It sets the detail on the ground:
+     * with 129 samples per tile, an Earth-sized planet's samples are about 15 cm apart at level
+     * 20. Required: 0 is valid, but coarse. */
+    uint32_t max_level;
+    /** Samples per tile side, 2^k + 1 from 17 to 1025; 0 selects 129. */
+    uint32_t tile_size;
+    /** The lowest and highest heights the generator returns, in metres above the ellipsoid.
+     * Tiles not generated yet are culled by them, so they must hold every height. */
+    double min_height;
+    double max_height;
+    /** Optional. A credit for the data, as vgl_context_attribution_get reports it. Copied. */
+    const char* attribution;
+    VGL_POINTER_PADDING(attribution_padding)
+    /** The generator. Required. Copied; its user_data is kept. */
+    const vgl_generator_interface* generator;
+    VGL_POINTER_PADDING(generator_padding)
+} vgl_generator_pack_create_info;
+
+/**
+ * Adds a terrain generator to a context, as an elevation pack whose tiles the generator fills
+ * as they are wanted, on the task interface (design document, section 7.7). The pack is ready
+ * at once, and works like an elevation pack of the whole globe from level 0 to max_level:
+ * it has a priority, takes part in selection, meshes, height queries and picking, and is
+ * removed with vgl_pack_destroy. Tiles are evicted under the CPU budget and generated again
+ * when wanted. A tile deeper than level 0 is generated only once its parent is, so that every
+ * request beyond level 0 has the parent's heights.
+ *
+ * @param context   The context.
+ * @param info      The generator and its range.
+ * @param out_pack  Receives the pack, which belongs to the context.
+ *
+ * @retval VGL_RESULT_SUCCESS            The pack was added and is ready.
+ * @retval VGL_RESULT_INVALID_ARGUMENT   A pointer is null, or info is invalid: no generate
+ *                                       entry, max_level above 28, an invalid tile size, or a
+ *                                       height range that is not finite and ordered.
+ * @retval VGL_RESULT_NOT_SUPPORTED      info has fields from a newer version set.
+ * @retval VGL_RESULT_VERSION_MISMATCH   The generator interface has an unknown version.
+ * @retval VGL_RESULT_OUT_OF_MEMORY      Allocation failed.
+ *
+ * @par Thread safety
+ * Context-synchronized.
+ */
+VGL_API vgl_result vgl_generator_pack_create(vgl_context* context,
+                                             const vgl_generator_pack_create_info* info,
+                                             vgl_pack** out_pack);
+
+/* ---------------------------------------------------------------------------------------- */
 /* Height and ray queries                                                                   */
 /* ---------------------------------------------------------------------------------------- */
 

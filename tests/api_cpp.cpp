@@ -121,6 +121,54 @@ void check_context()
     CHECK(files.destroys == 1 && tasks.destroys == 1);
 }
 
+// A flat planet, 250 m above the ellipsoid.
+class flat_generator final : public vgl::generator
+{
+public:
+    int destroys = 0;
+
+    vgl::result generate(const vgl_generator_request& request, float* out_heights) noexcept override
+    {
+        const std::size_t count =
+            static_cast<std::size_t>(request.samples_per_side) * request.samples_per_side;
+        for (std::size_t k = 0; k < count; ++k)
+        {
+            out_heights[k] = 250.0f;
+        }
+        return vgl::result::success;
+    }
+
+    void on_destroy() noexcept override { ++destroys; }
+};
+
+void check_generator()
+{
+    vgl::expected<vgl::context> ctx = vgl::context::create(nullptr);
+    CHECK(ctx.has_value());
+    if (!ctx)
+    {
+        return;
+    }
+    flat_generator flat;
+    const vgl_generator_interface table = flat.c_interface();
+    auto info = vgl::init<vgl_generator_pack_create_info>();
+    info.max_level = 2;
+    info.min_height = 0.0;
+    info.max_height = 1000.0;
+    info.generator = &table;
+    vgl::expected<vgl::pack> p = vgl::pack::create_generated(*ctx, info);
+    CHECK(p.has_value());
+    vgl::expected<vgl::height_sample> h = ctx->height_query(0.3, 0.4);
+    for (int i = 0; i < 100 && h && h->status == vgl::result::not_ready; ++i)
+    {
+        CHECK(ctx->update() == vgl::result::success);
+        h = ctx->height_query(0.3, 0.4);
+    }
+    CHECK(h && h->status == vgl::result::success && std::fabs(h->height - 250.0) < 1e-3);
+    p->reset();
+    CHECK(flat.destroys == 1);
+}
+
 struct versioned
 {
     std::uint32_t struct_size;
@@ -155,6 +203,7 @@ int main()
     CHECK(error.error() == vgl::result::io_error);
 
     check_context();
+    check_generator();
 
     if (failures != 0)
     {
