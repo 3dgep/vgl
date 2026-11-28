@@ -6,6 +6,7 @@
 // and its draw list into one draw call per tile, with up to four imagery layers. The shaders
 // (terrain.hlsl) are compiled at build time.
 
+#include "backends/common/atmosphere_params.hpp"
 #include "backends/common/atmosphere_view.hpp"
 #include "backends/common/clouds.hpp"
 #include "backends/common/draw_flags.hpp"
@@ -91,8 +92,9 @@ struct frame_constants
     std::array<float, 2> viewport = {};
     std::array<float, 2> stars_pad = {};
     std::array<float, 4> cloud = {}; // Drawn, height and texel size in kilometres, unused.
+    vgl::backends::atmosphere_params air = {}; // The atmosphere (atmosphere_params.hpp).
 };
-static_assert(sizeof(frame_constants) == 336, "frame_constants must match terrain.hlsl");
+static_assert(sizeof(frame_constants) == 432, "frame_constants must match terrain.hlsl");
 
 struct item_constants
 {
@@ -205,6 +207,8 @@ struct vgl_d3d11_backend
     ID3D11Texture2D* cloud_texture = nullptr;
     ID3D11ShaderResourceView* cloud_view = nullptr;
     ID3D11SamplerState* cloud_sampler = nullptr;
+    // The atmosphere's parameters for the shaders: the Earth's unless the host set another.
+    vgl::backends::atmosphere_params air = vgl::backends::earth_atmosphere();
     // The surface materials (backends/common/materials.hpp), and their detail textures with
     // their mip levels, kept on the CPU to be uploaded again after a reset, as an array texture
     // made when they are first drawn.
@@ -1089,6 +1093,7 @@ void draw_items(vgl_d3d11_backend& b,
         }
         fc.camera_km = air.camera_km;
         fc.camera_height = air.camera_height;
+        fc.air = b.air;
         fc.sun_planet = air.sun_planet;
         fc.atmosphere = 1;
         fc.inverse_projection = to_float(inverse);
@@ -1449,6 +1454,39 @@ extern "C" VGL_D3D11_API vgl_result vgl_d3d11_backend_clouds_set(vgl_d3d11_backe
     free_clouds(b);
     b.cloud_data = data;
     b.cloud_levels = levels;
+    return VGL_RESULT_SUCCESS;
+}
+
+extern "C" VGL_D3D11_API vgl_result
+vgl_d3d11_backend_atmosphere_set(vgl_d3d11_backend* backend, const vgl_atmosphere* atmosphere)
+{
+    if (backend == nullptr)
+    {
+        return VGL_RESULT_INVALID_ARGUMENT;
+    }
+    vgl_d3d11_backend& b = *backend;
+    vgl_atmosphere a{};
+    a.struct_size = sizeof(a);
+    static_cast<void>(vgl_atmosphere_earth_get(&a));
+    if (atmosphere != nullptr)
+    {
+        const vgl_result r = vgl::common::read_versioned(atmosphere, sizeof(vgl_atmosphere), a);
+        if (r != VGL_RESULT_SUCCESS)
+        {
+            log(b,
+                VGL_LOG_LEVEL_ERROR,
+                "vgl_d3d11_backend_atmosphere_set: %s",
+                r == VGL_RESULT_NOT_SUPPORTED ? "atmosphere has fields from a newer version set"
+                                              : "atmosphere->struct_size is too small");
+            return r;
+        }
+        if (const char* problem = vgl::backends::atmosphere_check(a); problem != nullptr)
+        {
+            log(b, VGL_LOG_LEVEL_ERROR, "vgl_d3d11_backend_atmosphere_set: %s", problem);
+            return VGL_RESULT_INVALID_ARGUMENT;
+        }
+    }
+    b.air = vgl::backends::atmosphere_pack(a);
     return VGL_RESULT_SUCCESS;
 }
 

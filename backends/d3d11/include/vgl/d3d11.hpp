@@ -80,6 +80,13 @@ public:
         return static_cast<result>(vgl_d3d11_backend_clouds_set(handle_, coverage, width, height));
     }
 
+    // Sets the atmosphere it draws with VGL_DRAW_FEATURE_ATMOSPHERE
+    // (vgl_d3d11_backend_atmosphere_set); null selects the Earth's.
+    [[nodiscard]] result atmosphere_set(const vgl_atmosphere* atmosphere) noexcept
+    {
+        return static_cast<result>(vgl_d3d11_backend_atmosphere_set(handle_, atmosphere));
+    }
+
     // Sets the surface materials that colour terrain without imagery
     // (vgl_d3d11_backend_materials_set); null removes them.
     [[nodiscard]] result materials_set(const vgl_materials_info* info) noexcept

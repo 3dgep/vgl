@@ -267,6 +267,28 @@ VGL_GL_API vgl_result vgl_gl_backend_clouds_set(vgl_gl_backend* backend,
                                                 uint32_t height);
 
 /**
+ * Sets the atmosphere the backend draws with VGL_DRAW_FEATURE_ATMOSPHERE (vgl_atmosphere in
+ * vgl/render.h; design document, section 7.7), such as another planet's, replacing the one set
+ * before; the Earth's until then. Its radius is the context's ellipsoid's semi-major axis. It is
+ * copied, and kept for vgl_gl_backend_device_reset.
+ *
+ * @param backend     The backend.
+ * @param atmosphere  The atmosphere; null selects the Earth's.
+ *
+ * @retval VGL_RESULT_SUCCESS           The atmosphere was set.
+ * @retval VGL_RESULT_INVALID_ARGUMENT  backend is null, or the atmosphere is invalid: a negative
+ *                                      or infinite coefficient or colour, a height, scale height
+ *                                      or ozone width not above 0, haze extinction below its
+ *                                      scattering, or an asymmetry outside -1 to 1, exclusive.
+ * @retval VGL_RESULT_NOT_SUPPORTED     atmosphere has fields from a newer version set.
+ *
+ * @par Thread safety
+ * Render thread.
+ */
+VGL_GL_API vgl_result vgl_gl_backend_atmosphere_set(vgl_gl_backend* backend,
+                                                    const vgl_atmosphere* atmosphere);
+
+/**
  * Sets the surface materials (vgl_material in vgl/render.h; design document, section 7.7) that
  * colour the terrain where no imagery covers it, instead of the height colours, replacing those
  * set before: painted in order by height above mean sea level and slope, with detail textures

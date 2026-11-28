@@ -147,6 +147,15 @@ private:
     vgl_frame* handle_ = nullptr;
 };
 
+// The Earth's atmosphere, the backends' default, to start another planet's from
+// (vgl_atmosphere_earth_get).
+[[nodiscard]] inline vgl_atmosphere atmosphere_earth_get() noexcept
+{
+    auto a = init<vgl_atmosphere>();
+    static_cast<void>(vgl_atmosphere_earth_get(&a));
+    return a;
+}
+
 } // namespace vgl
 
 #endif // VGL_RENDER_HPP

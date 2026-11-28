@@ -47,6 +47,8 @@ cbuffer frame_constants : register(b0)
     // The clouds, with the atmosphere: drawn or not, the shell's height and the image's texels
     // at the equator, in kilometres.
     float4 u_cloud;
+    // The atmosphere (atmosphere_params.hpp).
+    float4 u_air[6];
 };
 
 // Camera space to the atmosphere's frame.
@@ -143,11 +145,11 @@ varyings vs_main(vertex_input v)
     o.local = v.position;
     o.clip = mul(u_projection, p);
 #ifdef VGL_LOGARITHMIC_DEPTH
-    // The distance along the view axis, so orthographic projections work too. The clip-space
-    // depth follows the logarithmic one, from 0 to 1 as in Direct3D, so that the near and far
-    // planes clip nothing.
-    o.log_depth = 1.0 + max(-p.z, 0.0);
-    o.clip.z = log2(o.log_depth) * u_log_depth * 0.5 * o.clip.w;
+    // 1 + the distance along the view axis, which the pixel shader turns into the depth it
+    // writes, and a clip-space depth of 0: both linear, so that triangles that reach behind the
+    // camera clip and interpolate correctly, as the OpenGL backend's shaders explain.
+    o.log_depth = 1.0 - p.z;
+    o.clip.z = 0.0;
 #endif
     return o;
 }
@@ -307,6 +309,7 @@ float3 materials(float3 below, float height, float3 normal, float3 local)
 
 pixel_output ps_main(varyings i)
 {
+    vgl_atmosphere_set(u_air[0], u_air[1], u_air[2], u_air[3], u_air[4], u_air[5]);
     vgl_planet_set(u_camera_km, u_camera_height);
     float height;
     float3 normal;
@@ -453,7 +456,7 @@ pixel_output ps_main(varyings i)
         o.color.rgb = lerp(o.color.rgb, float3(1.0, 0.85, 0.1), max(edge.x, edge.y));
     }
 #ifdef VGL_LOGARITHMIC_DEPTH
-    o.depth = log2(i.log_depth) * u_log_depth * 0.5;
+    o.depth = log2(max(i.log_depth, 1.0)) * u_log_depth * 0.5;
 #endif
     return o;
 }
@@ -476,6 +479,7 @@ sky_varyings sky_vs_main(uint id : SV_VertexID)
 
 float4 sky_ps_main(sky_varyings i) : SV_Target
 {
+    vgl_atmosphere_set(u_air[0], u_air[1], u_air[2], u_air[3], u_air[4], u_air[5]);
     vgl_planet_set(u_camera_km, u_camera_height);
     // The view ray through the pixel, from a point on it in camera space, half way in depth.
     float4 q = mul(u_inverse_projection, float4(i.ndc, 0.5, 1.0));
@@ -485,7 +489,7 @@ float4 sky_ps_main(sky_varyings i) : SV_Target
     vgl_atmosphere(u_camera_km, u_camera_height, direction, 1.0e9, u_sun_planet, 16, inscatter,
                    transmittance);
     float disc = smoothstep(0.999955, 0.999975, dot(direction, u_sun_planet));
-    float3 color = vgl_expose(inscatter * vgl_sky_brightness) + transmittance * disc;
+    float3 color = vgl_expose(inscatter * vgl_sky_brightness) + transmittance * disc * vgl_sun_color;
     float clear = (transmittance.r + transmittance.g + transmittance.b) / 3.0;
     if (u_cloud.x > 0.5)
     {
@@ -528,6 +532,7 @@ struct star_varyings
 
 star_varyings stars_vs_main(star_input v)
 {
+    vgl_atmosphere_set(u_air[0], u_air[1], u_air[2], u_air[3], u_air[4], u_air[5]);
     vgl_planet_set(u_camera_km, u_camera_height);
     star_varyings o;
     float3 d = float3(dot(u_celestial[0].xyz, v.direction), dot(u_celestial[1].xyz, v.direction),

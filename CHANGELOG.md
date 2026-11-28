@@ -27,6 +27,12 @@ The pack format has its own version number, independent of the library version.
   planet, down to level 28. A generator's pack is a layer like an elevation pack. Each request
   has its samples' positions from the global grid, so shared edges get the same inputs, and
   beyond level 0 the parent's heights, so that a generator can add only the finer detail.
+- An atmosphere per planet (`vgl_atmosphere`, `vgl_atmosphere_earth_get`,
+  `vgl_gl_backend_atmosphere_set`, `vgl_d3d11_backend_atmosphere_set`,
+  `vgl::ogre::globe::atmosphere_set`, `vgl::atmosphere_earth_get`): its height, scattering,
+  haze, ozone or another absorber, and the sun's colour, in SI units, with the transmittance at
+  the zenith computed from them. The Earth's stays the default, drawn exactly as before. The
+  planet sample switches between an Earth-like, a dusty and a thick atmosphere with T.
 - Surface materials (`vgl_material`, `vgl_materials_info`, `vgl_gl_backend_materials_set`,
   `vgl_d3d11_backend_materials_set`, `vgl::ogre::globe::materials_set`): terrain without
   imagery is coloured by up to eight materials, chosen by height and slope with soft edges and
@@ -41,6 +47,17 @@ The pack format has its own version number, independent of the library version.
   and checks of the materials in every backend's sample. The samples'
   camera takes its planet's ellipsoid (`sample::camera::planet`), and the GLFW controls have a
   walking mode and the sample's own keys.
+
+### Fixed
+
+- The logarithmic depth convention clips triangles that reach behind the camera at its plane:
+  every backend set the clip-space depth to a logarithm per vertex, which put vertices behind
+  the camera on the near plane, and left the view below the horizon empty where a large
+  triangle passed under a camera near the ground, as a coarse tile's does under a walker
+  while finer ones load. The clip-space depth is now 0, and the depth written is unchanged
+  (render interface, section 8, and its snippets for host geometry).
+- Selection bounds every tile up to mean sea level at least, where a backend's sea surface
+  raises it, so that the water just ahead of a camera above deep sea is not culled.
 
 ## [1.1.0] - 2026-11-28
 

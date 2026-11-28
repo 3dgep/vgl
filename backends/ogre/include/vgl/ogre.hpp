@@ -130,6 +130,12 @@ public:
     [[nodiscard]] vgl::result
     clouds_set(const std::uint8_t* coverage, std::uint32_t width, std::uint32_t height) noexcept;
 
+    // Sets the atmosphere the globe draws with VGL_DRAW_FEATURE_ATMOSPHERE, such as another
+    // planet's, as vgl_gl_backend_atmosphere_set does; null selects the Earth's, the default.
+    // Fails with invalid_argument for an invalid atmosphere and not_supported for fields of a
+    // newer version, keeping the one set before.
+    [[nodiscard]] vgl::result atmosphere_set(const vgl_atmosphere* atmosphere) noexcept;
+
     // Sets the surface materials that colour the terrain where no imagery covers it, as
     // vgl_gl_backend_materials_set does: painted in order by height and slope, with detail
     // textures up close, copied with their mip levels; null removes them. Fails with

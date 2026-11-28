@@ -70,11 +70,19 @@ struct source
     double max_height = 0.0;
 };
 
+// The highest mean sea level: the ready geoid pack's highest height, or the ellipsoid's.
+double sea_top(const vgl_context& ctx) noexcept
+{
+    return ctx.geoid != nullptr && ctx.geoid->state == VGL_PACK_STATE_READY
+               ? std::max(ctx.geoid->manifest.layer().max_height, 0.0)
+               : 0.0;
+}
+
 class traversal
 {
 public:
     explicit traversal(vgl_context& ctx) noexcept
-        : ctx_(ctx), range_(terrain_height_range(ctx)),
+        : ctx_(ctx), range_(terrain_height_range(ctx)), sea_top_(sea_top(ctx)),
           occluder_(make_horizon_occluder(ctx.shape, range_.min, ctx.view.eye))
     {
     }
@@ -169,6 +177,10 @@ private:
     const cached_box&
     bounds(const tile_id& t, double min_height, double max_height, bool is_probe = false) noexcept
     {
+        // A backend's sea surface raises terrain below mean sea level up to it (render.h,
+        // VGL_DRAW_FEATURE_SEA_SURFACE), so a tile may be drawn that high: a box of the seabed
+        // alone would cull the water right in front of a camera just above it.
+        max_height = std::max(max_height, sea_top_);
         const std::uint64_t key = tile_key(t) | (is_probe ? probe_key_bit : 0);
         cached_box* c = ctx_.boxes.find(key);
         if (c == nullptr || c->min_height != min_height || c->max_height != max_height ||
@@ -321,6 +333,7 @@ private:
     // The traversal lives for one update, inside it.
     vgl_context& ctx_; // NOLINT(cppcoreguidelines-avoid-const-or-ref-data-members)
     height_range range_;
+    double sea_top_ = 0.0; // The highest mean sea level: the geoid's highest, or the ellipsoid.
     horizon_occluder occluder_;
     vector<load_request> local_{ctx_.memory}; // Requests of the tile being visited.
     u64_map<std::uint8_t> drawn_below_{ctx_.memory};

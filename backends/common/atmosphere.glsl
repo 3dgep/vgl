@@ -24,32 +24,58 @@
 #define VGL_ATAN2(y, x) atan(y, x)
 #endif
 
-// The planet's radius and the atmosphere's top, in kilometres, which each shader sets first with
-// vgl_planet_set.
+// The atmosphere (vgl_atmosphere in vgl/render.h), which each shader sets first with
+// vgl_atmosphere_set and then vgl_planet_set: scattering and absorption per kilometre at the
+// ground, and the heights over which they fall off; the atmosphere's height; the transmittance
+// of the sunlight with the sun overhead at the ground; and the sun's colour. The Earth's, as
+// in Bruneton's and Hillaire's models, unless the host gives another
+// (backends/common/atmosphere_params.hpp packs them).
+VGL_STATIC vec3 vgl_rayleigh_scattering;
+VGL_STATIC float vgl_rayleigh_height;
+VGL_STATIC float vgl_mie_scattering;
+VGL_STATIC float vgl_mie_extinction;
+VGL_STATIC float vgl_mie_height;
+VGL_STATIC float vgl_mie_g;
+VGL_STATIC vec3 vgl_ozone_absorption;
+VGL_STATIC float vgl_ozone_centre; // Its layer is a tent around this height,
+VGL_STATIC float vgl_ozone_width;  // falling to nothing this far above and below.
+VGL_STATIC float vgl_atmosphere_height;
+// The sunlight's transmittance with the sun overhead at the ground, by which the terrain's
+// lighting divides it, so that the midday sun lights the terrain as it does without the
+// atmosphere.
+VGL_STATIC vec3 vgl_zenith_transmittance;
+VGL_STATIC vec3 vgl_sun_color;
+
+// The planet's radius and the atmosphere's top, in kilometres, which vgl_planet_set sets.
 VGL_STATIC float vgl_ground_radius;
-VGL_CONST float vgl_atmosphere_height = 100.0;
 VGL_STATIC float vgl_top_radius;
+
+// Sets the atmosphere from its six vec4s (atmosphere_params.hpp).
+void vgl_atmosphere_set(vec4 p0, vec4 p1, vec4 p2, vec4 p3, vec4 p4, vec4 p5)
+{
+    vgl_rayleigh_scattering = p0.xyz;
+    vgl_rayleigh_height = p0.w;
+    vgl_ozone_absorption = p1.xyz;
+    vgl_mie_scattering = p1.w;
+    vgl_mie_extinction = p2.x;
+    vgl_mie_height = p2.y;
+    vgl_mie_g = p2.z;
+    vgl_atmosphere_height = p2.w;
+    vgl_ozone_centre = p3.x;
+    vgl_ozone_width = p3.y;
+    vgl_zenith_transmittance = p4.xyz;
+    vgl_sun_color = p5.xyz;
+}
 
 // Sets the planet from the camera's place in the atmosphere's frame and its height above the
 // ground, whose difference is the planet's radius, the context's semi-major axis
 // (atmosphere_view.hpp): in float, to within a few metres, which the atmosphere cannot show.
+// After vgl_atmosphere_set, whose height it takes.
 void vgl_planet_set(vec3 camera_km, float camera_height)
 {
     vgl_ground_radius = length(camera_km) - camera_height;
     vgl_top_radius = vgl_ground_radius + vgl_atmosphere_height;
 }
-
-// Scattering and absorption per kilometre at the ground, and the heights over which they fall
-// off, as in Bruneton's and Hillaire's models of the Earth's atmosphere.
-VGL_CONST vec3 vgl_rayleigh_scattering = vec3(5.802e-3, 13.558e-3, 33.1e-3);
-VGL_CONST float vgl_rayleigh_height = 8.0;
-VGL_CONST float vgl_mie_scattering = 3.996e-3;
-VGL_CONST float vgl_mie_extinction = 4.44e-3;
-VGL_CONST float vgl_mie_height = 1.2;
-VGL_CONST float vgl_mie_g = 0.8;
-VGL_CONST vec3 vgl_ozone_absorption = vec3(0.65e-3, 1.881e-3, 0.085e-3);
-VGL_CONST float vgl_ozone_centre = 25.0; // Its layer is a tent around this height,
-VGL_CONST float vgl_ozone_width = 15.0;  // falling to nothing this far above and below.
 
 VGL_CONST float vgl_pi = 3.14159265;
 
@@ -82,8 +108,8 @@ float vgl_radius_at(float r, float mu, float t)
     return sqrt(max(r * r + t * (t + 2.0 * r * mu), 0.0));
 }
 
-// The transmittance of the sunlight that reaches a point at radius r, with the sun at cosine
-// mu_s from its vertical: none when the ground is in the way.
+// The sunlight that reaches a point at radius r, with the sun at cosine mu_s from its vertical,
+// for sunlight of the sun's colour above the atmosphere: none when the ground is in the way.
 vec3 vgl_sun_transmittance(float r, float mu_s)
 {
     float dr_ground = vgl_ground_radius - r;
@@ -100,7 +126,7 @@ vec3 vgl_sun_transmittance(float r, float mu_s)
         float ri = vgl_radius_at(r, mu_s, (float(i) + 0.5) * dt);
         optical += vgl_extinction(vgl_densities(ri - vgl_ground_radius)) * dt;
     }
-    return exp(-optical);
+    return vgl_sun_color * exp(-optical);
 }
 
 float vgl_rayleigh_phase(float nu)
@@ -179,11 +205,6 @@ void vgl_atmosphere(vec3 origin,
     }
     transmittance = exp(-optical);
 }
-
-// The sunlight's transmittance with the sun overhead at the ground, by which the terrain's
-// lighting divides it, so that the midday sun lights the terrain as it does without the
-// atmosphere: exp(-(Rayleigh 8 km + Mie 1.2 km + ozone 15 km)).
-VGL_CONST vec3 vgl_zenith_transmittance = vec3(0.940, 0.868, 0.762);
 
 // How bright the scattered light shows, for sunlight of irradiance 1.
 VGL_CONST float vgl_sky_brightness = 12.0;

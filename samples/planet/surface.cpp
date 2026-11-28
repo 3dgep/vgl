@@ -108,6 +108,49 @@ double detail_value(std::uint32_t layer, double u, double v)
 
 } // namespace
 
+std::array<atmosphere_choice, 3> atmospheres()
+{
+    vgl_atmosphere earth{};
+    earth.struct_size = sizeof(earth);
+    static_cast<void>(vgl_atmosphere_earth_get(&earth));
+
+    // Thin air, dust about as thick as Mars's (an optical depth of about 0.4), and an absorber in
+    // the lowest kilometres, in the ozone layer's terms, which takes out blue: the light that
+    // reaches the ground, and the sky, turn butterscotch.
+    vgl_atmosphere dusty = earth;
+    dusty.height = 60000.0;
+    dusty.rayleigh_scattering[0] = 0.4e-6;
+    dusty.rayleigh_scattering[1] = 0.9e-6;
+    dusty.rayleigh_scattering[2] = 2.0e-6;
+    dusty.rayleigh_scale_height = 11000.0;
+    dusty.mie_scattering = 40.0e-6;
+    dusty.mie_extinction = 44.0e-6;
+    dusty.mie_scale_height = 9000.0;
+    dusty.mie_asymmetry = 0.45; // Broadly: single scattering leaves the sky dark away from the sun.
+    dusty.ozone_absorption[0] = 1.5e-6;
+    dusty.ozone_absorption[1] = 5.0e-6;
+    dusty.ozone_absorption[2] = 12.0e-6;
+    dusty.ozone_centre = 0.0;
+    dusty.ozone_width = 20000.0;
+    dusty.sun_color[0] = 1.0;
+    dusty.sun_color[1] = 0.97;
+    dusty.sun_color[2] = 0.92;
+
+    // Dense air that scatters green most, under a whiter sun, with little haze.
+    vgl_atmosphere thick = earth;
+    thick.height = 150000.0;
+    thick.rayleigh_scattering[0] = 12.0e-6;
+    thick.rayleigh_scattering[1] = 30.0e-6;
+    thick.rayleigh_scattering[2] = 22.0e-6;
+    thick.rayleigh_scale_height = 12000.0;
+    thick.mie_scattering = 2.0e-6;
+    thick.mie_extinction = 2.2e-6;
+    thick.ozone_absorption[0] = 0.0;
+    thick.ozone_absorption[1] = 0.0;
+    thick.ozone_absorption[2] = 0.0;
+    return {{{"Earth-like", earth}, {"dusty", dusty}, {"thick", thick}}};
+}
+
 void surface_make(surface& s)
 {
     constexpr float any = std::numeric_limits<float>::infinity();

@@ -6,6 +6,7 @@
 // list into renderables in Ogre's render queue (design document, section 7.6).
 
 #include "atmosphere_shader.hpp"
+#include "backends/common/atmosphere_params.hpp"
 #include "backends/common/atmosphere_view.hpp"
 #include "backends/common/clouds.hpp"
 #include "backends/common/draw_flags.hpp"
@@ -55,6 +56,7 @@ enum custom : std::uint8_t
     custom_materials = 21, // The whole array, written by the renderable itself.
     custom_material_info = 22,
     custom_detail_offset = 23,
+    custom_air = 24, // To 29: the atmosphere (atmosphere_params.hpp).
 };
 
 enum class resource_kind : std::uint8_t
@@ -190,6 +192,8 @@ struct vgl::ogre::globe::state
     std::uint8_t* cloud_data = nullptr;
     vgl::backends::cloud_levels cloud_levels;
     Ogre::TexturePtr cloud_texture;
+    // The atmosphere's parameters for the shaders: the Earth's unless the host set another.
+    vgl::backends::atmosphere_params air = vgl::backends::earth_atmosphere();
     // The surface materials (backends/common/materials.hpp), and their detail textures with
     // their mip levels, kept on the CPU to be uploaded again after device_reset, as an array
     // texture made when first drawn; a blank one stands in without them.
@@ -302,6 +306,23 @@ void atmosphere_constants(const Ogre::GpuProgramParametersSharedPtr& params)
     params->setNamedAutoConstant("u_camera", Ogre::GpuProgramParameters::ACT_CUSTOM, custom_camera);
     params->setNamedAutoConstant(
         "u_sun_planet", Ogre::GpuProgramParameters::ACT_CUSTOM, custom_sun_planet);
+    for (std::size_t k = 0; k < vgl::backends::atmosphere_vec4s; ++k)
+    {
+        params->setNamedAutoConstant("u_air" + std::to_string(k),
+                                     Ogre::GpuProgramParameters::ACT_CUSTOM,
+                                     static_cast<std::uint32_t>(custom_air + k));
+    }
+}
+
+// Sets the atmosphere's parameters on a renderable.
+void air_set(Ogre::Renderable& r, const vgl::backends::atmosphere_params& air)
+{
+    for (std::size_t k = 0; k < vgl::backends::atmosphere_vec4s; ++k)
+    {
+        r.setCustomParameter(
+            custom_air + k,
+            Ogre::Vector4(air[4 * k], air[4 * k + 1], air[4 * k + 2], air[4 * k + 3]));
+    }
 }
 
 Ogre::HighLevelGpuProgramPtr
@@ -1106,6 +1127,7 @@ void fill_renderables(state& s, const vgl_frame* frame, const vgl_dmat4* view)
             s.stars.setCustomParameter(custom_to_planet + i, to_planet[i]);
         }
         s.stars.setCustomParameter(custom_camera, camera);
+        air_set(s.stars, s.air);
         s.stars.setCustomParameter(custom_sun_planet, sun_planet);
         s.stars.setCustomParameter(
             custom_sky,
@@ -1117,6 +1139,7 @@ void fill_renderables(state& s, const vgl_frame* frame, const vgl_dmat4* view)
         s.sky.setCustomParameter(custom_to_planet + i, to_planet[i]);
     }
     s.sky.setCustomParameter(custom_camera, camera);
+    air_set(s.sky, s.air);
     s.sky.setCustomParameter(custom_sun_planet, sun_planet);
     // The clouds, with the atmosphere.
     Ogre::Vector4 cloud(0.0f, 0.0f, 1.0f, 0.0f);
@@ -1270,6 +1293,7 @@ void fill_renderables(state& s, const vgl_frame* frame, const vgl_dmat4* view)
             r->setCustomParameter(custom_to_planet + k, to_planet[k]);
         }
         r->setCustomParameter(custom_camera, camera);
+        air_set(*r, s.air);
         r->setCustomParameter(custom_sun_planet, sun_planet);
         r->setCustomParameter(custom_cloud, cloud);
         if (mesh->bound_clouds != clouds_texture)
@@ -1600,6 +1624,37 @@ globe::clouds_set(const std::uint8_t* coverage, std::uint32_t width, std::uint32
     free_clouds(s);
     s.cloud_data = data;
     s.cloud_levels = levels;
+    return vgl::result::success;
+}
+
+vgl::result globe::atmosphere_set(const vgl_atmosphere* atmosphere) noexcept
+{
+    state& s = *state_;
+    vgl_atmosphere a{};
+    a.struct_size = sizeof(a);
+    static_cast<void>(vgl_atmosphere_earth_get(&a));
+    if (atmosphere != nullptr)
+    {
+        const vgl_result r = vgl::common::read_versioned(atmosphere, sizeof(vgl_atmosphere), a);
+        if (r != VGL_RESULT_SUCCESS)
+        {
+            log(s,
+                VGL_LOG_LEVEL_ERROR,
+                std::string("vgl::ogre::globe::atmosphere_set: ") +
+                    (r == VGL_RESULT_NOT_SUPPORTED
+                         ? "atmosphere has fields from a newer version set"
+                         : "atmosphere->struct_size is too small"));
+            return static_cast<vgl::result>(r);
+        }
+        if (const char* problem = vgl::backends::atmosphere_check(a); problem != nullptr)
+        {
+            log(s,
+                VGL_LOG_LEVEL_ERROR,
+                std::string("vgl::ogre::globe::atmosphere_set: ") + problem);
+            return vgl::result::invalid_argument;
+        }
+    }
+    s.air = vgl::backends::atmosphere_pack(a);
     return vgl::result::success;
 }
 

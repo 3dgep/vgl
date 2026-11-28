@@ -29,6 +29,18 @@ struct surface
 // Makes the surface. It must stay where it is while info is used.
 void surface_make(surface& s);
 
+// An atmosphere the sample offers (vgl_atmosphere), with its name.
+struct atmosphere_choice
+{
+    const char* name;
+    vgl_atmosphere atmosphere;
+};
+
+// The atmospheres T cycles through: the Earth's; a thin, dusty one, whose haze and an absorber
+// low down make the sky butterscotch, as on Mars; and a thick one, whose air scatters green more
+// than blue.
+std::array<atmosphere_choice, 3> atmospheres();
+
 } // namespace planet
 
 #endif // VGL_SAMPLES_PLANET_SURFACE_HPP

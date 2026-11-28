@@ -7,6 +7,7 @@
 // after them.
 
 #include "atmosphere_shader.hpp"
+#include "backends/common/atmosphere_params.hpp"
 #include "backends/common/atmosphere_view.hpp"
 #include "backends/common/clouds.hpp"
 #include "backends/common/draw_flags.hpp"
@@ -73,6 +74,7 @@ struct atmosphere_uniforms
     GLint sun_planet = -1;
     GLint clouds = -1; // The sampler.
     GLint cloud = -1;  // Drawn, height and texel size.
+    GLint air = -1;    // The atmosphere's parameters (atmosphere_params.hpp).
 };
 
 // The host's state that drawing changes (NFR-08; vgl/gl.h lists it).
@@ -157,6 +159,9 @@ struct vgl_gl_backend
     vgl::backends::cloud_levels cloud_levels;
     GLuint cloud_texture = 0;
     GLuint cloud_sampler = 0;
+
+    // The atmosphere's parameters for the shaders: the Earth's unless the host set another.
+    vgl::backends::atmosphere_params air = vgl::backends::earth_atmosphere();
 
     // The surface materials (backends/common/materials.hpp), and their detail textures with
     // their mip levels, kept on the CPU to be uploaded again after a reset, as an array texture
@@ -305,7 +310,8 @@ atmosphere_uniforms atmosphere_locations(const functions& gl, GLuint program)
             gl.GetUniformLocation(program, "u_camera_height"),
             gl.GetUniformLocation(program, "u_sun_planet"),
             gl.GetUniformLocation(program, "u_clouds"),
-            gl.GetUniformLocation(program, "u_cloud")};
+            gl.GetUniformLocation(program, "u_cloud"),
+            gl.GetUniformLocation(program, "u_air")};
 }
 
 vgl_result build_program(vgl_gl_backend& b, const char* function)
@@ -878,12 +884,13 @@ struct cloud_view
     float texel_km = 1.0f;
 };
 
-void set_atmosphere(const functions& gl,
+void set_atmosphere(const vgl_gl_backend& b,
                     const atmosphere_uniforms& u,
                     bool enabled,
                     const atmosphere_view& a,
                     const cloud_view& c)
 {
+    const functions& gl = b.gl;
     gl.Uniform1i(u.enabled, enabled ? 1 : 0);
     if (enabled)
     {
@@ -891,6 +898,7 @@ void set_atmosphere(const functions& gl,
         gl.Uniform3f(u.camera_km, a.camera_km[0], a.camera_km[1], a.camera_km[2]);
         gl.Uniform1f(u.camera_height, a.camera_height);
         gl.Uniform3f(u.sun_planet, a.sun_planet[0], a.sun_planet[1], a.sun_planet[2]);
+        gl.Uniform4fv(u.air, static_cast<GLsizei>(vgl::backends::atmosphere_vec4s), b.air.data());
     }
     gl.Uniform1i(u.clouds, static_cast<GLint>(clouds_unit));
     gl.Uniform3f(u.cloud, c.drawn ? 1.0f : 0.0f, c.height_km, c.texel_km);
@@ -1038,7 +1046,7 @@ void draw_stars(vgl_gl_backend& b,
     std::array<GLint, 4> viewport{};
     gl.GetIntegerv(GL_VIEWPORT, viewport.data());
     gl.UseProgram(b.stars_program);
-    set_atmosphere(gl, b.u_stars_atmosphere, atmosphere, a, {});
+    set_atmosphere(b, b.u_stars_atmosphere, atmosphere, a, {});
     gl.UniformMatrix3fv(b.u_stars_celestial,
                         1,
                         GL_FALSE,
@@ -1074,7 +1082,7 @@ void draw_sky(const vgl_gl_backend& b,
     }
     const functions& gl = b.gl;
     gl.UseProgram(b.sky_program);
-    set_atmosphere(gl, b.u_sky_atmosphere, true, a, c);
+    set_atmosphere(b, b.u_sky_atmosphere, true, a, c);
     gl.UniformMatrix4fv(b.u_sky_inverse_projection, 1, GL_FALSE, to_float(inverse).data());
     // The far plane is at depth 0 for reversed-Z, with clip control's [0, 1] depth, and at 1
     // otherwise, in OpenGL's [-1, 1]; the logarithmic convention keeps the far plane at 1.
@@ -1133,7 +1141,7 @@ void draw_items(vgl_gl_backend& b,
         clouds.texel_km = static_cast<float>(
             vgl::backends::cloud_texel_km(b.cloud_levels.width[0], planet.semi_major_axis));
     }
-    set_atmosphere(gl, b.u_terrain_atmosphere, atmosphere, air, clouds);
+    set_atmosphere(b, b.u_terrain_atmosphere, atmosphere, air, clouds);
 
     // The sun in camera space: only the view's rotation applies to a direction.
     std::array<double, 3> light{};
@@ -1498,6 +1506,39 @@ extern "C" VGL_GL_API vgl_result vgl_gl_backend_clouds_set(vgl_gl_backend* backe
     }
     b.cloud_data = data;
     b.cloud_levels = levels;
+    return VGL_RESULT_SUCCESS;
+}
+
+extern "C" VGL_GL_API vgl_result vgl_gl_backend_atmosphere_set(vgl_gl_backend* backend,
+                                                               const vgl_atmosphere* atmosphere)
+{
+    if (backend == nullptr)
+    {
+        return VGL_RESULT_INVALID_ARGUMENT;
+    }
+    vgl_gl_backend& b = *backend;
+    vgl_atmosphere a{};
+    a.struct_size = sizeof(a);
+    static_cast<void>(vgl_atmosphere_earth_get(&a));
+    if (atmosphere != nullptr)
+    {
+        const vgl_result r = vgl::common::read_versioned(atmosphere, sizeof(vgl_atmosphere), a);
+        if (r != VGL_RESULT_SUCCESS)
+        {
+            log(b,
+                VGL_LOG_LEVEL_ERROR,
+                "vgl_gl_backend_atmosphere_set: %s",
+                r == VGL_RESULT_NOT_SUPPORTED ? "atmosphere has fields from a newer version set"
+                                              : "atmosphere->struct_size is too small");
+            return r;
+        }
+        if (const char* problem = vgl::backends::atmosphere_check(a); problem != nullptr)
+        {
+            log(b, VGL_LOG_LEVEL_ERROR, "vgl_gl_backend_atmosphere_set: %s", problem);
+            return VGL_RESULT_INVALID_ARGUMENT;
+        }
+    }
+    b.air = vgl::backends::atmosphere_pack(a);
     return VGL_RESULT_SUCCESS;
 }
 

@@ -73,6 +73,9 @@ void check_context()
         return;
     }
     CHECK(ctx->ellipsoid_get().semi_major_axis == 6378137.0);
+    const vgl_atmosphere earth = vgl::atmosphere_earth_get();
+    CHECK(earth.struct_size == sizeof(vgl_atmosphere) && earth.height == 100000.0 &&
+          earth.sun_color[1] == 1.0);
     CHECK(ctx->height_range_get() == std::make_pair(0.0, 0.0));
     vgl::expected<vgl::pack> p = vgl::pack::create(*ctx, "nowhere");
     CHECK(p.has_value());

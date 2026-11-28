@@ -48,6 +48,9 @@ vgl_add_internal_test(render render_test.cpp WRITER)
 # The backends' shared materials code, header-only (backends/common/materials.hpp).
 vgl_add_internal_test(materials materials_test.cpp)
 target_include_directories(vgl_test_materials PRIVATE "${PROJECT_SOURCE_DIR}")
+# And the atmosphere's (backends/common/atmosphere_params.hpp), with vgl_atmosphere_earth_get.
+vgl_add_internal_test(atmosphere atmosphere_test.cpp)
+target_include_directories(vgl_test_atmosphere PRIVATE "${PROJECT_SOURCE_DIR}")
 
 # Some tests run work on threads of their own, as hosts do.
 find_package(Threads REQUIRED)

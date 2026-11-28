@@ -11,7 +11,8 @@
 //
 // Controls: as in the OpenGL sample (samples/common/navigation.hpp), to fly around the planet;
 // G lands on the ground at the centre of the view and walks there, or takes off again. Walking,
-// W, A, S and D or the arrows walk, with shift to run, and dragging looks around. F1 shows or
+// W, A, S and D or the arrows walk, with shift to run, and dragging looks around. T switches
+// between the atmospheres: the Earth's, a dusty one like Mars's, and a thick one. F1 shows or
 // hides the panel of statistics and debug views.
 //
 // With --refine, the generator builds each tile on its parent's heights, evaluating only the
@@ -193,8 +194,9 @@ struct scene
     sample::camera camera;
     sample::debug_settings debug;
     bool walking = false;
-    double ground = 0.0; // The terrain's height under the camera, as last queried.
-    vgl_dvec3 sun{};     // Towards the sun along the ECEF axes; zero takes the panel's time.
+    double ground = 0.0;        // The terrain's height under the camera, as last queried.
+    vgl_dvec3 sun{};            // Towards the sun along the ECEF axes; zero takes the panel's time.
+    std::size_t atmosphere = 0; // Of planet::atmospheres().
 };
 
 // A logarithmic depth buffer with a near plane of 5 cm, for an eye close to the ground.
@@ -252,6 +254,13 @@ double ground_at(vgl::context& ctx, double latitude, double longitude, double la
     return h && std::isfinite(h->height) ? h->height : last;
 }
 
+// What the walker stands on: the ground, or with the sea surface drawn, the water where the
+// ground lies below it, which the backend raises the terrain to; the eye would be under it.
+double footing(const scene& s)
+{
+    return s.debug.sea ? std::max(s.ground, 0.0) : s.ground;
+}
+
 // Walks the camera over the ground for dt seconds with the keys held, along its heading, and
 // keeps its eye above the ground.
 void walk(vgl::context& ctx, scene& s, const sample::navigation_keys& keys, double dt)
@@ -269,7 +278,7 @@ void walk(vgl::context& ctx, scene& s, const sample::navigation_keys& keys, doub
     c.longitude = std::remainder(
         c.longitude + vgl::radians_to_degrees(east / (planet::radius * std::cos(lat))), 360.0);
     s.ground = ground_at(ctx, c.latitude, c.longitude, s.ground);
-    c.altitude = s.ground + eye_height;
+    c.altitude = footing(s) + eye_height;
 }
 
 // Lands at the place at the centre of the view, or takes off from the ground.
@@ -298,7 +307,7 @@ void toggle_walking(
     s.walking = true;
     c.pitch = 0.0; // Looking at the horizon.
     s.ground = ground_at(ctx, c.latitude, c.longitude, s.ground);
-    c.altitude = s.ground + eye_height;
+    c.altitude = footing(s) + eye_height;
 }
 
 // The place of the coarsest octaves on a grid of the planet that is nearest 1,800 m high, for the
@@ -333,6 +342,16 @@ sample::camera landing_place()
 // ---------------------------------------------------------------------------------------------
 // The check
 // ---------------------------------------------------------------------------------------------
+
+// The sun over a camera's place in the morning, 45 degrees up in the east.
+vgl_dvec3 morning_sun(const sample::camera& c)
+{
+    const double lat = vgl::degrees_to_radians(c.latitude);
+    const double lon = vgl::degrees_to_radians(c.longitude);
+    const vgl_dvec3 up{std::cos(lat) * std::cos(lon), std::cos(lat) * std::sin(lon), std::sin(lat)};
+    const vgl_dvec3 east{-std::sin(lon), std::cos(lon), 0.0};
+    return {up.x + east.x, up.y + east.y, up.z + east.z};
+}
 
 struct options
 {
@@ -463,15 +482,7 @@ int run_check(const options& o,
     s.debug.stars = true;
     s.debug.sea = true;
     s.camera = landing_place();
-    // The sun over the landing place in the morning, 45 degrees up in the east.
-    {
-        const double lat = vgl::degrees_to_radians(s.camera.latitude);
-        const double lon = vgl::degrees_to_radians(s.camera.longitude);
-        const vgl_dvec3 up{
-            std::cos(lat) * std::cos(lon), std::cos(lat) * std::sin(lon), std::sin(lat)};
-        const vgl_dvec3 east{-std::sin(lon), std::cos(lon), 0.0};
-        s.sun = {up.x + east.x, up.y + east.y, up.z + east.z};
-    }
+    s.sun = morning_sun(s.camera);
 
     // The context's planet.
     const vgl_ellipsoid e = ctx.ellipsoid_get();
@@ -486,7 +497,7 @@ int run_check(const options& o,
     for (int round = 0; round < 4; ++round)
     {
         s.ground = ground_at(ctx, s.camera.latitude, s.camera.longitude, s.ground);
-        s.camera.altitude = s.ground + eye_height;
+        s.camera.altitude = footing(s) + eye_height;
         settle(gl, ctx, *backend, s, t);
     }
     const double seconds =
@@ -536,6 +547,116 @@ int run_check(const options& o,
            "the ground fills the bottom of the view");
     expect(drawn_share(ground_image, t, t.height * 5 / 6, t.height) > 0.99,
            "the sky fills the top of the view");
+
+    // Other atmospheres: an invalid one is refused; the dusty one turns the sky redder than the
+    // Earth's, over the same ground.
+    {
+        vgl_atmosphere wrong = planet::atmospheres()[1].atmosphere;
+        wrong.mie_extinction = wrong.mie_scattering / 2.0;
+        expect(backend->atmosphere_set(&wrong) == vgl::result::invalid_argument,
+               "an atmosphere whose haze absorbs less than nothing is refused");
+        const auto redness = [&](const std::vector<std::uint8_t>& img) {
+            double red = 0.0;
+            double blue = 0.0;
+            for (int y = t.height * 5 / 6; y < t.height; ++y)
+            {
+                for (int x = 0; x < t.width; ++x)
+                {
+                    const std::size_t k = pixel_index(t, x, y);
+                    red += img[k];
+                    blue += img[k + 2];
+                }
+            }
+            return red / std::max(blue, 1.0);
+        };
+        const double earth_red = redness(ground_image);
+        const auto choices = planet::atmospheres();
+        for (std::size_t i = 1; i < choices.size(); ++i)
+        {
+            expect(backend->atmosphere_set(&choices[i].atmosphere) == vgl::result::success,
+                   "the atmosphere is set");
+            clear(gl, t);
+            static_cast<void>(draw(*backend, s, t.width, t.height));
+            const std::vector<std::uint8_t> image = read_image(gl, t);
+            if (!o.save.empty())
+            {
+                save_ppm(o.save + "/ground-" + choices[i].name + ".ppm", image, t);
+            }
+            if (i == 1)
+            {
+                std::printf("sky red to blue: %.2f with the Earth's air, %.2f dusty\n",
+                            earth_red,
+                            redness(image));
+                expect(redness(image) > 1.5 * earth_red,
+                       "the dusty sky is redder than the Earth's");
+            }
+        }
+        expect(backend->atmosphere_set(nullptr) == vgl::result::success,
+               "the Earth's atmosphere is set again");
+    }
+
+    // As a person does: from the air, land at the centre of the view and walk off at once, in
+    // real time, without waiting for the tiles. Over deep water, which the sea surface covers:
+    // the coarse tiles drawn until the walker's own arrive have triangles that pass under and
+    // behind the eye, which the logarithmic depth must clip at the camera's plane, or the water
+    // around the walker goes missing.
+    // In a wide view, as on a desktop's screen, where the old clipping left the bottom empty.
+    {
+        target wide;
+        expect(target_create(gl, wide, 2000, 800), "the wide framebuffer is created");
+        sample::globe_navigation nav;
+        nav.viewport(wide.width, wide.height, field_of_view);
+        nav.terrain(ctx.get());
+        scene w = s;
+        w.walking = false;
+        w.camera.latitude = -5.4;
+        w.camera.longitude = -12.23;
+        w.camera.heading = 84.0;
+        w.camera.altitude = 20000.0;
+        w.camera.pitch = 60.0;
+        w.sun = morning_sun(w.camera);
+        settle(gl, ctx, *backend, w, wide);
+        toggle_walking(ctx, w, nav, wide.width, wide.height);
+        sample::navigation_keys keys;
+        keys.up = true;
+        double worst = 1.0;
+        int worst_frame = -1;
+        for (int frame = 0; frame < 240; ++frame)
+        {
+            walk(ctx, w, keys, 1.0 / 60.0);
+            view_set(ctx, w, wide.width, wide.height);
+            static_cast<void>(ctx.update());
+            clear(gl, wide);
+            static_cast<void>(draw(*backend, w, wide.width, wide.height));
+            std::this_thread::sleep_for(std::chrono::milliseconds(16));
+            if (frame % 15 == 14)
+            {
+                const std::vector<std::uint8_t> img = read_image(gl, wide);
+                const double share = drawn_share(img, wide, 0, wide.height / 4);
+                if (share < worst)
+                {
+                    worst = share;
+                    worst_frame = frame;
+                    if (!o.save.empty())
+                    {
+                        save_ppm(o.save + "/walk-worst.ppm", img, wide);
+                    }
+                }
+            }
+        }
+        const vgl::expected<vgl::height_sample> g =
+            ctx.height_query(vgl::degrees_to_radians(w.camera.latitude),
+                             vgl::degrees_to_radians(w.camera.longitude));
+        std::printf("walked: the ground fills at least %.0f%% of the bottom (frame %d); %.2f m "
+                    "above the water at the end, %.0f m deep\n",
+                    100.0 * worst,
+                    worst_frame,
+                    w.camera.altitude,
+                    g ? -g->height : 0.0);
+        expect(worst > 0.95, "the water stays under a walker who lands on it and walks at once");
+        target_destroy(gl, wide);
+        gl.BindFramebuffer(GL_FRAMEBUFFER, t.framebuffer);
+    }
 
     // Generated again from scratch, the terrain is the same.
     terrain.reset();
@@ -641,6 +762,7 @@ int run_interactive(GLFWwindow* window,
     controls.nav = &nav;
     controls.earth_places = false;
     // G lands and takes off; the window's size is the cursor's.
+    // T switches the atmosphere.
     struct walk_toggle
     {
         GLFWwindow* window;
@@ -648,14 +770,22 @@ int run_interactive(GLFWwindow* window,
         scene* s;
         sample::globe_navigation* nav;
         sample::glfw_controls* controls;
-    } toggle{window, &ctx, &s, &nav, &controls};
+        vgl::gl_backend* backend;
+    } toggle{window, &ctx, &s, &nav, &controls, &*backend};
     controls.key_user_data = &toggle;
     controls.on_key = [](void* user, int key) {
+        auto* w = static_cast<walk_toggle*>(user);
+        if (key == GLFW_KEY_T)
+        {
+            const auto choices = planet::atmospheres();
+            w->s->atmosphere = (w->s->atmosphere + 1) % choices.size();
+            static_cast<void>(w->backend->atmosphere_set(&choices[w->s->atmosphere].atmosphere));
+            return;
+        }
         if (key != GLFW_KEY_G)
         {
             return;
         }
-        auto* w = static_cast<walk_toggle*>(user);
         int width = 0;
         int height = 0;
         glfwGetWindowSize(w->window, &width, &height);
@@ -767,12 +897,13 @@ int run_interactive(GLFWwindow* window,
         if (std::chrono::duration<double>(now - last_title).count() >= 0.5)
         {
             std::array<char, 256> title{};
-            const double above = s.camera.altitude - s.ground;
+            const double above = s.camera.altitude - footing(s);
             std::snprintf(title.data(),
                           title.size(),
-                          "vgl planet - %s - %.1f %s above the ground - %llu tiles generated, "
-                          "%.1f ms each",
+                          "vgl planet - %s - %s air (T) - %.1f %s above the ground - %llu "
+                          "tiles generated, %.1f ms each",
                           s.walking ? "walking (G takes off)" : "flying (G lands)",
+                          planet::atmospheres()[s.atmosphere].name,
                           above >= 1000.0 ? above / 1000.0 : above,
                           above >= 1000.0 ? "km" : "m",
                           static_cast<unsigned long long>(generator.tiles()),
@@ -861,6 +992,9 @@ int main(int argc, char** argv)
     auto info = vgl::init<vgl_context_create_info>();
     info.tasks = &tasks;
     info.ellipsoid = &planet_shape;
+    // Walking needs many deep tiles in view at once, more than the defaults hold.
+    info.cpu_budget = 1024ull * 1024 * 1024;
+    info.gpu_budget = 1024ull * 1024 * 1024;
     info.log_level = VGL_LOG_LEVEL_INFO;
     info.log = [](void*, vgl_log_level, const char* message) {
         std::fprintf(stderr, "vgl: %s\n", message);

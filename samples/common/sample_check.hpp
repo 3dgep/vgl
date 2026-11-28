@@ -106,6 +106,12 @@ void check_materials_make(check_materials& m);
 // the atmosphere: the globe is magenta, lit and shaded but not another colour.
 void check_materials_image(const image& pixels);
 
+// An atmosphere for the backends' checks (vgl_atmosphere): the Earth's, under a reddish sun.
+vgl_atmosphere check_atmosphere();
+
+// How red an image's globe is: its covered pixels' red over their blue.
+double redness(const image& pixels);
+
 // Where the conventions resolve depth well, they draw the same image: images[c][i] is the
 // image of conventions[c] at places[i], and conventions[0] is the reference. A conventional
 // depth buffer loses distant detail, so it is held to a looser bound.

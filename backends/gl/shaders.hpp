@@ -72,10 +72,15 @@ void main()
     v_local = a_position;
     gl_Position = u_projection * p;
 #ifdef VGL_LOGARITHMIC_DEPTH
-    // The distance along the view axis, so orthographic projections work too. The clip-space
-    // depth follows the logarithmic one, so that the near and far planes clip nothing.
-    v_log_depth = 1.0 + max(-p.z, 0.0);
-    gl_Position.z = (log2(v_log_depth) * u_log_depth - 1.0) * gl_Position.w;
+    // 1 + the distance along the view axis, so orthographic projections work too, which the
+    // fragment shader turns into the depth it writes. Both stay linear in clip space, so that
+    // triangles that reach behind the camera, such as a coarse tile's under a walker, clip and
+    // interpolate correctly: the clip-space depth is 0, inside the clip volume wherever w is
+    // positive, so that the near and far planes clip nothing and triangles clip at the camera's
+    // own plane. A logarithm per vertex would put vertices behind the camera on the near plane,
+    // and leave holes where such triangles cover the view.
+    v_log_depth = 1.0 - p.z;
+    gl_Position.z = 0.0;
 #endif
 }
 )glsl";
@@ -104,6 +109,7 @@ uniform int u_atmosphere;
 uniform mat3 u_to_planet;
 uniform vec3 u_camera_km;
 uniform float u_camera_height;
+uniform vec4 u_air[6]; // The atmosphere (atmosphere_params.hpp).
 uniform vec3 u_sun_planet;
 
 // The clouds (atmosphere.glsl), with the atmosphere: their coverage, and whether they are drawn,
@@ -305,6 +311,7 @@ vec3 blend(vec3 below, sampler2D layer, vec4 uv, float opacity)
 
 void main()
 {
+    vgl_atmosphere_set(u_air[0], u_air[1], u_air[2], u_air[3], u_air[4], u_air[5]);
     vgl_planet_set(u_camera_km, u_camera_height);
     float height;
     vec3 normal;
@@ -461,7 +468,7 @@ void main()
         o_color.rgb = mix(o_color.rgb, vec3(1.0, 0.85, 0.1), max(edge.x, edge.y));
     }
 #ifdef VGL_LOGARITHMIC_DEPTH
-    gl_FragDepth = log2(v_log_depth) * u_log_depth * 0.5;
+    gl_FragDepth = log2(max(v_log_depth, 1.0)) * u_log_depth * 0.5;
 #endif
 }
 )glsl";
@@ -483,6 +490,7 @@ uniform int u_atmosphere;
 uniform mat3 u_to_planet;
 uniform vec3 u_camera_km;
 uniform float u_camera_height;
+uniform vec4 u_air[6]; // The atmosphere (atmosphere_params.hpp).
 uniform vec3 u_sun_planet;
 
 out vec2 v_corner;
@@ -490,6 +498,7 @@ out vec3 v_color;
 
 void main()
 {
+    vgl_atmosphere_set(u_air[0], u_air[1], u_air[2], u_air[3], u_air[4], u_air[5]);
     vgl_planet_set(u_camera_km, u_camera_height);
     vec3 d = u_celestial * a_direction;
     vec4 clip = u_projection * vec4(d, 0.0); // A direction: at infinity.
@@ -540,6 +549,7 @@ uniform mat4 u_inverse_projection;
 uniform mat3 u_to_planet;
 uniform vec3 u_camera_km;
 uniform float u_camera_height;
+uniform vec4 u_air[6]; // The atmosphere (atmosphere_params.hpp).
 uniform vec3 u_sun_planet;
 uniform float u_mid_depth; // A depth between the near and far planes.
 uniform sampler2D u_clouds;
@@ -549,6 +559,7 @@ layout(location = 0) out vec4 o_color;
 
 void main()
 {
+    vgl_atmosphere_set(u_air[0], u_air[1], u_air[2], u_air[3], u_air[4], u_air[5]);
     vgl_planet_set(u_camera_km, u_camera_height);
     // The view ray through the pixel, from a point on it in camera space.
     vec4 q = u_inverse_projection * vec4(v_ndc, u_mid_depth, 1.0);
@@ -559,7 +570,7 @@ void main()
                    transmittance);
     // The sun's disc, half a degree across, softened over a pixel or so.
     float disc = smoothstep(0.999955, 0.999975, dot(direction, u_sun_planet));
-    vec3 color = vgl_expose(inscatter * vgl_sky_brightness) + transmittance * disc;
+    vec3 color = vgl_expose(inscatter * vgl_sky_brightness) + transmittance * disc * vgl_sun_color;
     float clear = (transmittance.r + transmittance.g + transmittance.b) / 3.0;
     if (u_cloud.x > 0.5)
     {

@@ -136,6 +136,36 @@ int failures()
     return failure_count;
 }
 
+vgl_atmosphere check_atmosphere()
+{
+    vgl_atmosphere a = vgl::atmosphere_earth_get();
+    a.sun_color[1] = 0.55;
+    a.sun_color[2] = 0.25;
+    return a;
+}
+
+double redness(const image& pixels)
+{
+    double red = 0.0;
+    double blue = 0.0;
+    for (int y = 0; y < pixels.height; ++y)
+    {
+        for (int x = 0; x < pixels.width; ++x)
+        {
+            if (covered_pixel(pixels, x, y))
+            {
+                const std::size_t k =
+                    (static_cast<std::size_t>(y) * static_cast<std::size_t>(pixels.width) +
+                     static_cast<std::size_t>(x)) *
+                    4;
+                red += pixels.pixels[k];
+                blue += pixels.pixels[k + 2];
+            }
+        }
+    }
+    return red / std::max(blue, 1.0);
+}
+
 void check_materials_make(check_materials& m)
 {
     constexpr std::uint32_t size = 16;

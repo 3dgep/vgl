@@ -129,6 +129,60 @@ typedef struct vgl_materials_info
     double detail_period;
 } vgl_materials_info;
 
+/**
+ * The atmosphere a backend draws with VGL_DRAW_FEATURE_ATMOSPHERE (design document, sections 7.6
+ * and 7.7): single scattering by air (Rayleigh) and haze (Mie), and absorption by ozone, over
+ * the context's ellipsoid, whose semi-major axis is the planet's radius. Coefficients are per
+ * metre at the ground, for red, green and blue light; air and haze thin out exponentially with
+ * height over their scale heights, and ozone lies in a layer around a height. The model suits
+ * thin atmospheres, from Mars-like to somewhat denser than the Earth's, not thick ones such as
+ * Venus's. vgl_atmosphere_earth_get gives the Earth's, the default.
+ *
+ * Zero-initialize, set struct_size, then fill in, or start from vgl_atmosphere_earth_get.
+ */
+typedef struct vgl_atmosphere
+{
+    uint32_t struct_size;
+    uint32_t reserved; /**< 0 */
+    /** Height of the atmosphere's top above the ellipsoid, in metres; above 0. */
+    double height;
+    /** Scattering by air at the ground, per metre, for red, green and blue. */
+    double rayleigh_scattering[3];
+    /** Height over which air thins by a factor of e, in metres; above 0. */
+    double rayleigh_scale_height;
+    /** Scattering and extinction by haze at the ground, per metre; extinction at least the
+     * scattering. */
+    double mie_scattering;
+    double mie_extinction;
+    /** Height over which haze thins by a factor of e, in metres; above 0. */
+    double mie_scale_height;
+    /** How much haze scatters forwards, from -1 (back) to 1 (forwards), exclusive: the
+     * Henyey-Greenstein asymmetry. */
+    double mie_asymmetry;
+    /** Absorption by ozone at the layer's peak, per metre, for red, green and blue. */
+    double ozone_absorption[3];
+    /** The ozone layer's peak height, and how far above and below it the ozone falls to
+     * nothing, in metres. */
+    double ozone_centre;
+    double ozone_width;
+    /** The colour of the sunlight above the atmosphere, 1 for the Earth's sun's white. */
+    double sun_color[3];
+} vgl_atmosphere;
+
+/**
+ * Gets the Earth's atmosphere, as in Bruneton's and Hillaire's models: the backends' default.
+ *
+ * @param out_atmosphere  Receives the atmosphere, an output structure (docs/c-api.md, section
+ *                        8.4): set its struct_size, at least 8.
+ *
+ * @retval VGL_RESULT_SUCCESS           The atmosphere was written.
+ * @retval VGL_RESULT_INVALID_ARGUMENT  out_atmosphere is null, or its struct_size is below 8.
+ *
+ * @par Thread safety
+ * Free-threaded.
+ */
+VGL_API vgl_result vgl_atmosphere_earth_get(vgl_atmosphere* out_atmosphere);
+
 typedef enum vgl_texture_format
 {
     VGL_TEXTURE_FORMAT_RGBA8 = 1, /**< Always supported. */

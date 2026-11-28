@@ -210,6 +210,24 @@ VGL_D3D11_API vgl_result vgl_d3d11_backend_clouds_set(vgl_d3d11_backend* backend
                                                       uint32_t height);
 
 /**
+ * Sets the atmosphere the backend draws with VGL_DRAW_FEATURE_ATMOSPHERE, such as another
+ * planet's, as vgl_gl_backend_atmosphere_set describes; the Earth's until then.
+ *
+ * @param backend     The backend.
+ * @param atmosphere  The atmosphere; null selects the Earth's.
+ *
+ * @retval VGL_RESULT_SUCCESS           The atmosphere was set.
+ * @retval VGL_RESULT_INVALID_ARGUMENT  backend is null, or the atmosphere is invalid
+ *                                      (vgl_gl_backend_atmosphere_set).
+ * @retval VGL_RESULT_NOT_SUPPORTED     atmosphere has fields from a newer version set.
+ *
+ * @par Thread safety
+ * Render thread.
+ */
+VGL_D3D11_API vgl_result vgl_d3d11_backend_atmosphere_set(vgl_d3d11_backend* backend,
+                                                          const vgl_atmosphere* atmosphere);
+
+/**
  * Sets the surface materials that colour the terrain where no imagery covers it, as
  * vgl_gl_backend_materials_set describes: painted in order by height and slope, with detail
  * textures up close, copied with their mip levels, and kept for vgl_d3d11_backend_device_reset.

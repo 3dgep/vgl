@@ -60,6 +60,9 @@ static void check_types(void)
     CHECK(sizeof(vgl_star) == 32 && offsetof(vgl_star, color) == 16);
     CHECK(sizeof(vgl_material) == 48 && offsetof(vgl_material, detail_layer) == 28);
     CHECK(sizeof(vgl_materials_info) == 48);
+    CHECK(sizeof(vgl_atmosphere) == 144);
+    CHECK(offsetof(vgl_atmosphere, rayleigh_scale_height) == 40);
+    CHECK(offsetof(vgl_atmosphere, sun_color) == 120);
     CHECK(offsetof(vgl_materials_info, details) == 32);
     CHECK(offsetof(vgl_materials_info, detail_period) == 40);
     /* Foundation: the I/O and task interfaces and what they pass. */

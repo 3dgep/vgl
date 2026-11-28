@@ -348,16 +348,18 @@ typedef enum vgl_depth_convention
 
 The logarithmic convention is the zero value, and so the default, because it is the one that works on every device with an ordinary depth buffer. The backend states the convention when it is created, and fails if the device cannot do it: reversed-Z needs clip control under OpenGL, and the OpenGL backend sets the clip control depth mode while it draws, keeping the host's origin.
 
-For the logarithmic convention, the host passes the far distance in each backend's draw parameters (`VGL_LOGARITHMIC_DEPTH_FAR_DEFAULT`, 100,000 km, when it passes none), so it knows the coefficient the shaders use, and the getting-started guides give the matching snippet in GLSL and HLSL, so that host geometry, such as an aircraft on the terrain, writes the same depths. The vertex shader also moves the clip-space depth onto the same curve, so that the projection's near and far planes clip nothing in front of the camera:
+For the logarithmic convention, the host passes the far distance in each backend's draw parameters (`VGL_LOGARITHMIC_DEPTH_FAR_DEFAULT`, 100,000 km, when it passes none), so it knows the coefficient the shaders use, and the getting-started guides give the matching snippet in GLSL and HLSL, so that host geometry, such as an aircraft on the terrain, writes the same depths. The vertex shader sets the clip-space depth to 0, inside the clip volume of OpenGL and Direct3D wherever *w* is positive, so that the projection's near and far planes clip nothing in front of the camera, and triangles clip at the camera's own plane:
 
 ```glsl
 // Vertex shader, with p the camera-space position:
-v_log_depth = 1.0 + max(-p.z, 0.0);
-gl_Position.z = (log2(v_log_depth) * log_depth_coefficient - 1.0) * gl_Position.w;
+v_log_depth = 1.0 - p.z;
+gl_Position.z = 0.0;
 // Fragment shader:
-gl_FragDepth = log2(v_log_depth) * log_depth_coefficient * 0.5;
+gl_FragDepth = log2(max(v_log_depth, 1.0)) * log_depth_coefficient * 0.5;
 // with log_depth_coefficient = 2.0 / log2(far + 1.0)
 ```
+
+Both the clip-space depth and the varying stay linear in clip space, so that a triangle that reaches behind the camera, such as a coarse tile's under a camera at the ground, clips and interpolates correctly. An earlier form set the clip-space depth to the logarithm per vertex, which put vertices behind the camera on the near plane and left the view below the horizon empty where such triangles cover it.
 
 The distance along the view axis, rather than the clip-space *w*, keeps the convention working with orthographic projections. With a 24-bit depth buffer and the default far distance, the depth resolves about a millimetre at 1 km and a centimetre at 10 km.
 

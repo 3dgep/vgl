@@ -59,15 +59,13 @@ MAIN_DECLARATION
     v_uv = uv0;
     v_local = vertex.xyz;
     gl_Position = mul(u_world_view_proj, vec4(position, 1.0));
-    v_log_depth = 1.0 + max(-p.z, 0.0);
+    v_log_depth = 1.0 - p.z;
 #ifdef VGL_LOGARITHMIC_DEPTH
-    // The clip-space depth follows the logarithmic one, so that the near and far planes clip
-    // nothing: from -w to w in OpenGL, from 0 to w in Direct3D.
-#   ifdef OGRE_HLSL
-    gl_Position.z = log2(v_log_depth) * u_frame.y * 0.5 * gl_Position.w;
-#   else
-    gl_Position.z = (log2(v_log_depth) * u_frame.y - 1.0) * gl_Position.w;
-#   endif
+    // A clip-space depth of 0, inside the clip volume of OpenGL and Direct3D wherever w is
+    // positive: linear, as the depth varying is, so that triangles that reach behind the camera
+    // clip and interpolate correctly (the OpenGL backend's shaders explain), and the near and
+    // far planes clip nothing.
+    gl_Position.z = 0.0;
 #endif
 }
 )shader";
@@ -122,6 +120,13 @@ OGRE_UNIFORMS(
     uniform vec4 u_to_planet1;
     uniform vec4 u_to_planet2;
     uniform vec4 u_camera;
+    // The atmosphere (atmosphere_params.hpp).
+    uniform vec4 u_air0;
+    uniform vec4 u_air1;
+    uniform vec4 u_air2;
+    uniform vec4 u_air3;
+    uniform vec4 u_air4;
+    uniform vec4 u_air5;
     uniform vec4 u_sun_planet;
     uniform vec4 u_cloud; // Drawn, the shell's height and the image's texels at the equator in kilometres.
     // Surface materials (materials.glsl), where no imagery covers the terrain: three vec4s
@@ -284,6 +289,7 @@ OUT(float vgl_depth, SV_Depth)
 #endif
 MAIN_DECLARATION
 {
+    vgl_atmosphere_set(u_air0, u_air1, u_air2, u_air3, u_air4, u_air5);
     vgl_planet_set(u_camera.xyz, u_camera.w);
     int debug = int(u_light.w);
     bool sea = u_frame.x > 0.5;
@@ -428,9 +434,9 @@ MAIN_DECLARATION
     gl_FragColor = colour;
 #ifdef VGL_LOGARITHMIC_DEPTH
 #   ifdef OGRE_HLSL
-    vgl_depth = log2(v_log_depth) * u_frame.y * 0.5;
+    vgl_depth = log2(max(v_log_depth, 1.0)) * u_frame.y * 0.5;
 #   else
-    gl_FragDepth = log2(v_log_depth) * u_frame.y * 0.5;
+    gl_FragDepth = log2(max(v_log_depth, 1.0)) * u_frame.y * 0.5;
 #   endif
 #endif
 }
@@ -468,6 +474,13 @@ OGRE_UNIFORMS(
     uniform vec4 u_to_planet1;
     uniform vec4 u_to_planet2;
     uniform vec4 u_camera;
+    // The atmosphere (atmosphere_params.hpp).
+    uniform vec4 u_air0;
+    uniform vec4 u_air1;
+    uniform vec4 u_air2;
+    uniform vec4 u_air3;
+    uniform vec4 u_air4;
+    uniform vec4 u_air5;
     uniform vec4 u_sun_planet;
     uniform vec4 u_cloud;
 )
@@ -481,6 +494,7 @@ MAIN_PARAMETERS
 IN(vec2 v_ndc, TEXCOORD0)
 MAIN_DECLARATION
 {
+    vgl_atmosphere_set(u_air0, u_air1, u_air2, u_air3, u_air4, u_air5);
     vgl_planet_set(u_camera.xyz, u_camera.w);
     // The view ray through the pixel, from a point on it in camera space, between the near and
     // far planes in every depth convention.
@@ -491,7 +505,7 @@ MAIN_DECLARATION
     vgl_atmosphere(u_camera.xyz, u_camera.w, direction, 1.0e9, u_sun_planet.xyz, 16, inscatter,
                    transmittance);
     float disc = smoothstep(0.999955, 0.999975, dot(direction, u_sun_planet.xyz));
-    vec3 colour = vgl_expose(inscatter * vgl_sky_brightness) + transmittance * disc;
+    vec3 colour = vgl_expose(inscatter * vgl_sky_brightness) + transmittance * disc * vgl_sun_color;
     float clear = (transmittance.r + transmittance.g + transmittance.b) / 3.0;
     if (u_cloud.x > 0.5)
     {
@@ -532,6 +546,13 @@ OGRE_UNIFORMS(
     uniform vec4 u_to_planet1;
     uniform vec4 u_to_planet2;
     uniform vec4 u_camera;
+    // The atmosphere (atmosphere_params.hpp).
+    uniform vec4 u_air0;
+    uniform vec4 u_air1;
+    uniform vec4 u_air2;
+    uniform vec4 u_air3;
+    uniform vec4 u_air4;
+    uniform vec4 u_air5;
     uniform vec4 u_sun_planet;
 )
 
@@ -544,6 +565,7 @@ OUT(vec2 v_corner, TEXCOORD0)
 OUT(vec3 v_color, TEXCOORD1)
 MAIN_DECLARATION
 {
+    vgl_atmosphere_set(u_air0, u_air1, u_air2, u_air3, u_air4, u_air5);
     vgl_planet_set(u_camera.xyz, u_camera.w);
     vec3 a = vertex.xyz;
     vec3 d = vec3(dot(u_celestial0.xyz, a), dot(u_celestial1.xyz, a), dot(u_celestial2.xyz, a));

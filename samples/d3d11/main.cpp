@@ -569,6 +569,32 @@ int run_check(const options& o,
 
         if (c == 0)
         {
+            // Another atmosphere: an invalid one is refused, and a reddish sun reddens the view
+            // of the last place, with its sky.
+            {
+                vgl_atmosphere wrong = sample::check_atmosphere();
+                wrong.height = 0.0;
+                expect(backend->atmosphere_set(&wrong) == vgl::result::invalid_argument,
+                       "an atmosphere of no height is refused");
+                scene air = s;
+                air.debug.atmosphere = true;
+                const auto pixels_now = [&] {
+                    clear(g, air, t);
+                    static_cast<void>(draw(*backend, air, width, height));
+                    return read_image(g, t);
+                };
+                const double earth_red = sample::redness(pixels_now());
+                const vgl_atmosphere reddish = sample::check_atmosphere();
+                expect(backend->atmosphere_set(&reddish) == vgl::result::success,
+                       "the atmosphere is set");
+                const double reddish_red = sample::redness(pixels_now());
+                std::printf("atmosphere: red to blue %.2f under the Earth's sun, %.2f reddish\n",
+                            earth_red,
+                            reddish_red);
+                expect(reddish_red > 1.3 * earth_red, "a reddish sun reddens the view");
+                expect(backend->atmosphere_set(nullptr) == vgl::result::success,
+                       "the Earth's atmosphere is set again");
+            }
             // Surface materials, which colour the terrain where no imagery covers it: with the
             // imagery hidden, the terrain takes their colour. One with a detail layer that the
             // detail textures lack is refused.
