@@ -334,7 +334,7 @@ image read_image(Ogre::RenderTarget* target)
     return i;
 }
 
-int run_check(const options& o, vgl::context& ctx)
+int run_check(const options& o, vgl::context& ctx, const std::vector<sample::layer_control>& layers)
 {
     constexpr int width = 640;
     constexpr int height = 360;
@@ -432,6 +432,58 @@ int run_check(const options& o, vgl::context& ctx)
                             o.save, s.depth, (std::string(p.name) + "-atmosphere").c_str()));
                 }
                 atmosphere_images[c].push_back(std::move(sky));
+            }
+            if (globe != nullptr && c == 0)
+            {
+                // Surface materials, which colour the terrain where no imagery covers it: with
+                // the imagery hidden, the terrain takes their colour. One with a detail layer that
+                // the detail textures lack is refused.
+                sample::check_materials m;
+                sample::check_materials_make(m);
+                vgl_material wrong = m.materials[0];
+                wrong.detail_layer = 1;
+                vgl_materials_info bad = m.info;
+                bad.materials = &wrong;
+                expect(globe->materials_set(&bad) == vgl::result::invalid_argument,
+                       "a material with a detail layer that the textures lack is refused");
+                expect(globe->materials_set(&m.info) == vgl::result::success,
+                       "the materials are set");
+                std::vector<float> opacities;
+                for (const sample::layer_control& l : layers)
+                {
+                    float opacity = 1.0f;
+                    static_cast<void>(vgl_pack_opacity_get(l.pack, &opacity));
+                    opacities.push_back(opacity);
+                    static_cast<void>(vgl_pack_opacity_set(l.pack, 0.0f));
+                }
+                scene plain;
+                plain.depth = s.depth;
+                plain.camera = places[1].camera;
+                int quiet = 0;
+                for (int frames = 0; frames < 3000 && quiet < 5; ++frames)
+                {
+                    view_set(ctx, plain, width, height);
+                    static_cast<void>(ctx.update());
+                    camera_set(a.camera,
+                               plain.depth,
+                               plain.camera.altitude,
+                               static_cast<double>(width) / height);
+                    static_cast<void>(globe->settings_set(settings_for(plain)));
+                    a.root->renderOneFrame();
+                    quiet = sample::idle(ctx.statistics_get()) ? quiet + 1 : 0;
+                }
+                const image pixels = read_image(target);
+                sample::check_materials_image(pixels);
+                if (!o.save.empty())
+                {
+                    sample::save_image(pixels, sample::image_path(o.save, s.depth, "materials"));
+                }
+                for (std::size_t k = 0; k < layers.size(); ++k)
+                {
+                    static_cast<void>(vgl_pack_opacity_set(layers[k].pack, opacities[k]));
+                }
+                expect(globe->materials_set(nullptr) == vgl::result::success,
+                       "the materials are removed");
             }
             if (globe != nullptr)
             {
@@ -907,7 +959,7 @@ int main(int argc, char** argv)
     std::printf("\n");
 
     const int code =
-        o.check ? run_check(o, *ctx)
+        o.check ? run_check(o, *ctx, sample::layer_controls(sources, packs))
                 : run_interactive(o, *ctx, sample::layer_controls(sources, packs), *reader);
 
     packs.clear();

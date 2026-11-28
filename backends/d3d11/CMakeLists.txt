@@ -52,6 +52,7 @@ foreach(variant
         COMMAND "${VGL_FXC}" /nologo /T ${profile} /E ${entry} /O3 /WX ${defines}
                 /Vn g_${name} /Fh "${header}" "${CMAKE_CURRENT_SOURCE_DIR}/terrain.hlsl"
         DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/terrain.hlsl" "${VGL_ATMOSPHERE_GLSL_FILE}"
+            "${VGL_MATERIALS_GLSL_FILE}"
         COMMENT "Compiling ${name} (${profile})"
         VERBATIM)
     list(APPEND vgl_shader_headers "${header}")

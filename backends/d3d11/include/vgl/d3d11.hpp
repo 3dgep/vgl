@@ -80,6 +80,13 @@ public:
         return static_cast<result>(vgl_d3d11_backend_clouds_set(handle_, coverage, width, height));
     }
 
+    // Sets the surface materials that colour terrain without imagery
+    // (vgl_d3d11_backend_materials_set); null removes them.
+    [[nodiscard]] result materials_set(const vgl_materials_info* info) noexcept
+    {
+        return static_cast<result>(vgl_d3d11_backend_materials_set(handle_, info));
+    }
+
     // Recovers from a removed device, on the new one (vgl_d3d11_backend_device_reset).
     [[nodiscard]] result device_reset(ID3D11Device* device,
                                       ID3D11DeviceContext* device_context) noexcept

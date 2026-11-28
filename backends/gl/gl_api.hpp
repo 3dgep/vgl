@@ -93,6 +93,8 @@ inline constexpr GLenum GL_PRIMITIVE_RESTART_FIXED_INDEX = 0x8D69;
 
 // Textures and samplers.
 inline constexpr GLenum GL_TEXTURE_2D = 0x0DE1;
+inline constexpr GLenum GL_TEXTURE_2D_ARRAY = 0x8C1A;
+inline constexpr GLenum GL_TEXTURE_BINDING_2D_ARRAY = 0x8C1D;
 inline constexpr GLenum GL_UNSIGNED_BYTE = 0x1401;
 inline constexpr GLenum GL_RGBA = 0x1908;
 inline constexpr GLenum GL_NEAREST = 0x2600;
@@ -211,6 +213,18 @@ inline constexpr GLenum GL_ZERO_TO_ONE = 0x935F;
        GLint internalformat,                                                                       \
        GLsizei width,                                                                              \
        GLsizei height,                                                                             \
+       GLint border,                                                                               \
+       GLenum format,                                                                              \
+       GLenum type,                                                                                \
+       const void* pixels))                                                                        \
+    X(void,                                                                                        \
+      TexImage3D,                                                                                  \
+      (GLenum target,                                                                              \
+       GLint level,                                                                                \
+       GLint internalformat,                                                                       \
+       GLsizei width,                                                                              \
+       GLsizei height,                                                                             \
+       GLsizei depth,                                                                              \
        GLint border,                                                                               \
        GLenum format,                                                                              \
        GLenum type,                                                                                \

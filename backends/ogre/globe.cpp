@@ -9,6 +9,7 @@
 #include "backends/common/atmosphere_view.hpp"
 #include "backends/common/clouds.hpp"
 #include "backends/common/draw_flags.hpp"
+#include "backends/common/materials.hpp"
 #include "backends/common/stars.hpp"
 #include "common/host_memory.hpp"
 #include "common/pointer_map.hpp"
@@ -51,6 +52,9 @@ enum custom : std::uint8_t
     custom_sky = 16,
     custom_celestial = 17, // To 19.
     custom_cloud = 20,
+    custom_materials = 21, // The whole array, written by the renderable itself.
+    custom_material_info = 22,
+    custom_detail_offset = 23,
 };
 
 enum class resource_kind : std::uint8_t
@@ -74,6 +78,7 @@ struct ogre_resource
     float min_height = 0.0f;
     std::array<Ogre::TexturePtr, max_layers> bound_layers; // The material's layers now.
     Ogre::TexturePtr bound_clouds;                         // And its clouds.
+    Ogre::TexturePtr bound_details;                        // And its materials' detail.
     // Textures, and meshes' samples.
     Ogre::TexturePtr texture;
 };
@@ -88,10 +93,29 @@ public:
     Ogre::RenderOperation operation;
     Ogre::MaterialPtr material;
     Ogre::Matrix4 world = Ogre::Matrix4::IDENTITY;
+    // The surface materials' vec4s (backends/common/materials.hpp), which an array takes: a
+    // custom parameter is one vec4.
+    const float* materials = nullptr;
 
     [[nodiscard]] const Ogre::MaterialPtr& getMaterial() const override { return material; }
     void getRenderOperation(Ogre::RenderOperation& op) override { op = operation; }
     void getWorldTransforms(Ogre::Matrix4* xform) const override { *xform = world; }
+    void _updateCustomGpuParameter(const Ogre::GpuProgramParameters::AutoConstantEntry& entry,
+                                   Ogre::GpuProgramParameters* params) const override
+    {
+        if (entry.data == custom_materials)
+        {
+            if (materials != nullptr)
+            {
+                params->_writeRawConstants(entry.physicalIndex,
+                                           materials,
+                                           std::size_t{4} * vgl::backends::material_vec4s *
+                                               VGL_MATERIAL_COUNT_MAX);
+            }
+            return;
+        }
+        Ogre::Renderable::_updateCustomGpuParameter(entry, params);
+    }
     [[nodiscard]] Ogre::Real getSquaredViewDepth(const Ogre::Camera* /*camera*/) const override
     {
         return 0;
@@ -166,6 +190,14 @@ struct vgl::ogre::globe::state
     std::uint8_t* cloud_data = nullptr;
     vgl::backends::cloud_levels cloud_levels;
     Ogre::TexturePtr cloud_texture;
+    // The surface materials (backends/common/materials.hpp), and their detail textures with
+    // their mip levels, kept on the CPU to be uploaded again after device_reset, as an array
+    // texture made when first drawn; a blank one stands in without them.
+    vgl::backends::material_set materials;
+    std::uint8_t* detail_data = nullptr;
+    std::size_t detail_bytes = 0;
+    Ogre::TexturePtr detail_texture;
+    Ogre::TexturePtr blank_array;
     vgl::common::pointer_map<ogre_resource> resources;
     std::uint64_t next_name = 0;
 
@@ -236,7 +268,7 @@ Ogre::HighLevelGpuProgramPtr compile_program(
                                  "#ifdef OGRE_HLSL\n"
                                  "#define VGL_ATAN2(y, x) atan2(y, x)\n"
                                  "#endif\n") +
-                         vgl::backends::atmosphere_shader);
+                         vgl::backends::atmosphere_shader + vgl::backends::materials_shader);
     }
     p->setSource(std::string(glsl ? "OGRE_NATIVE_GLSL_VERSION_DIRECTIVE\n" : "") + text);
     if (std::string(language) == "hlsl")
@@ -310,6 +342,11 @@ make_program(state& s, const char* language, Ogre::GpuProgramType type, const ch
     }
     params->setNamedConstant("u_clouds", 5);
     params->setNamedAutoConstant("u_cloud", Ogre::GpuProgramParameters::ACT_CUSTOM, custom_cloud);
+    params->setNamedConstant("u_details", 6);
+    custom_constant("u_materials", custom_materials);
+    custom_constant("u_material_info", custom_material_info);
+    custom_constant("u_centre", custom_centre);
+    custom_constant("u_detail_offset", custom_detail_offset);
     return p;
 }
 
@@ -363,6 +400,17 @@ void build_pipeline(state& s)
                                      Ogre::TextureUnitState::TAM_CLAMP,
                                      Ogre::TextureUnitState::TAM_CLAMP);
     clouds->setTexture(s.blank);
+    // Unit 6: the materials' detail textures, an array, trilinear and anisotropic, repeating.
+    s.blank_array = Ogre::TextureManager::getSingleton().createManual(
+        s.name + "/blank_array", s.group, Ogre::TEX_TYPE_2D_ARRAY, 1, 1, 1, 0, Ogre::PF_L8);
+    const std::uint8_t neutral = 128;
+    s.blank_array->getBuffer()->blitFromMemory(
+        Ogre::PixelBox(1, 1, 1, Ogre::PF_L8, readable(&neutral)));
+    Ogre::TextureUnitState* details = pass->createTextureUnitState();
+    details->setTextureFiltering(Ogre::TFO_ANISOTROPIC);
+    details->setTextureAnisotropy(8);
+    details->setTextureAddressingMode(Ogre::TextureUnitState::TAM_WRAP);
+    details->setTexture(s.blank_array);
     s.material->load();
 
     // The sky: its programs, its material, which draws at the far depth only, without writing
@@ -503,6 +551,17 @@ void forget_resources(state& s) noexcept
     {
     }
     s.cloud_texture.reset();
+    try
+    {
+        if (s.detail_texture)
+        {
+            Ogre::TextureManager::getSingleton().remove(s.detail_texture);
+        }
+    }
+    catch (...) // NOLINT(bugprone-empty-catch): nothing more to do while forgetting.
+    {
+    }
+    s.detail_texture.reset();
     s.resources.for_each([&](std::uint64_t, ogre_resource* r) {
         release(*r);
         s.mem.destroy(r);
@@ -870,6 +929,78 @@ void free_stars(state& s) noexcept
     s.star_count = 0;
 }
 
+// Frees the materials' detail texture, which upload_details makes again.
+void free_detail_texture(state& s) noexcept
+{
+    try
+    {
+        if (s.detail_texture)
+        {
+            Ogre::TextureManager::getSingleton().remove(s.detail_texture);
+        }
+    }
+    catch (...) // NOLINT(bugprone-empty-catch): nothing more to do while freeing.
+    {
+    }
+    s.detail_texture.reset();
+}
+
+// Makes the materials' detail texture, an array with its mip levels, once after each set or
+// reset; false if it fails or there are no detail textures.
+bool upload_details(state& s)
+{
+    if (s.detail_texture || s.detail_data == nullptr)
+    {
+        return static_cast<bool>(s.detail_texture);
+    }
+    try
+    {
+        const std::uint32_t size = s.materials.detail_size;
+        const std::uint32_t layers = s.materials.detail_count;
+        const std::uint32_t levels = vgl::backends::detail_level_count(size);
+        s.detail_texture =
+            Ogre::TextureManager::getSingleton().createManual(unique_name(s, "details"),
+                                                              s.group,
+                                                              Ogre::TEX_TYPE_2D_ARRAY,
+                                                              size,
+                                                              size,
+                                                              layers,
+                                                              static_cast<int>(levels) - 1,
+                                                              Ogre::PF_L8);
+        for (std::uint32_t k = 0; k < levels; ++k)
+        {
+            const std::uint32_t side = size >> k;
+            s.detail_texture->getBuffer(0, k)->blitFromMemory(Ogre::PixelBox(
+                side,
+                side,
+                layers,
+                Ogre::PF_L8,
+                s.detail_data + vgl::backends::detail_level_offset(size, layers, k)));
+        }
+        return true;
+    }
+    catch (const std::exception& e)
+    {
+        log(s,
+            VGL_LOG_LEVEL_ERROR,
+            std::string("vgl::ogre::globe: the detail textures failed: ") + e.what());
+        free_detail_texture(s);
+        return false;
+    }
+}
+
+// Frees the CPU copy of the materials' detail textures, and their texture.
+void free_details(state& s) noexcept
+{
+    free_detail_texture(s);
+    if (s.detail_data != nullptr)
+    {
+        s.mem.deallocate(s.detail_data, s.detail_bytes, 1);
+    }
+    s.detail_data = nullptr;
+    s.detail_bytes = 0;
+}
+
 // Frees the clouds' texture, which upload_clouds makes again.
 void free_cloud_texture(state& s) noexcept
 {
@@ -1039,6 +1170,13 @@ void fill_renderables(state& s, const vgl_frame* frame, const vgl_dmat4* view)
                                                     : VGL_CONTOUR_INTERVAL_DEFAULT),
         0.0f);
 
+    // The materials, where no imagery covers the terrain, with their detail.
+    const vgl::backends::material_set& materials = s.materials;
+    const bool with_details = materials.count != 0 && upload_details(s);
+    const Ogre::TexturePtr& details_texture = with_details ? s.detail_texture : s.blank_array;
+    const Ogre::Vector4 material_info(
+        static_cast<float>(materials.count), static_cast<float>(materials.period), 0.0f, 0.0f);
+
     const vgl_draw_layer* layers = nullptr;
     std::uint32_t layer_total = 0;
     static_cast<void>(vgl_frame_draw_layers_get(frame, &layers, &layer_total));
@@ -1138,6 +1276,20 @@ void fill_renderables(state& s, const vgl_frame* frame, const vgl_dmat4* view)
         {
             pass->getTextureUnitState(5)->setTexture(clouds_texture);
             mesh->bound_clouds = clouds_texture;
+        }
+        r->materials = materials.params.data();
+        r->setCustomParameter(custom_material_info, material_info);
+        if (materials.count != 0)
+        {
+            const std::array<float, 3> offset =
+                vgl::backends::detail_offset(item.centre, materials.period);
+            r->setCustomParameter(custom_detail_offset,
+                                  Ogre::Vector4(offset[0], offset[1], offset[2], 0.0f));
+        }
+        if (mesh->bound_details != details_texture)
+        {
+            pass->getTextureUnitState(6)->setTexture(details_texture);
+            mesh->bound_details = details_texture;
         }
     }
 }
@@ -1323,12 +1475,14 @@ globe::~globe()
         Ogre::MaterialManager::getSingleton().remove(s.material);
         Ogre::MaterialManager::getSingleton().remove(s.sky_material);
         Ogre::TextureManager::getSingleton().remove(s.blank);
+        Ogre::TextureManager::getSingleton().remove(s.blank_array);
         Ogre::HighLevelGpuProgramManager::getSingleton().remove(s.vertex_program);
         Ogre::HighLevelGpuProgramManager::getSingleton().remove(s.fragment_program);
         Ogre::HighLevelGpuProgramManager::getSingleton().remove(s.sky_vertex_program);
         Ogre::HighLevelGpuProgramManager::getSingleton().remove(s.sky_fragment_program);
         free_stars(s);
         free_clouds(s);
+        free_details(s);
         Ogre::MaterialManager::getSingleton().remove(s.stars_material);
         Ogre::HighLevelGpuProgramManager::getSingleton().remove(s.stars_vertex_program);
         Ogre::HighLevelGpuProgramManager::getSingleton().remove(s.stars_fragment_program);
@@ -1446,6 +1600,47 @@ globe::clouds_set(const std::uint8_t* coverage, std::uint32_t width, std::uint32
     free_clouds(s);
     s.cloud_data = data;
     s.cloud_levels = levels;
+    return vgl::result::success;
+}
+
+vgl::result globe::materials_set(const vgl_materials_info* info_in) noexcept
+{
+    state& s = *state_;
+    vgl_materials_info info{};
+    if (info_in != nullptr)
+    {
+        const vgl_result r = vgl::common::read_versioned(info_in, sizeof(vgl_materials_info), info);
+        if (r != VGL_RESULT_SUCCESS)
+        {
+            log(s,
+                VGL_LOG_LEVEL_ERROR,
+                std::string("vgl::ogre::globe::materials_set: ") +
+                    (r == VGL_RESULT_NOT_SUPPORTED ? "info has fields from a newer version set"
+                                                   : "info->struct_size is too small"));
+            return static_cast<vgl::result>(r);
+        }
+        if (const char* problem = vgl::backends::materials_check(info); problem != nullptr)
+        {
+            log(s, VGL_LOG_LEVEL_ERROR, std::string("vgl::ogre::globe::materials_set: ") + problem);
+            return vgl::result::invalid_argument;
+        }
+    }
+    std::uint8_t* data = nullptr;
+    std::size_t bytes = 0;
+    if (info.detail_count != 0)
+    {
+        bytes = vgl::backends::detail_bytes(info.detail_size, info.detail_count);
+        data = static_cast<std::uint8_t*>(s.mem.allocate(bytes, 1));
+        if (data == nullptr)
+        {
+            return vgl::result::out_of_memory;
+        }
+        vgl::backends::detail_levels_build(info.details, info.detail_size, info.detail_count, data);
+    }
+    free_details(s);
+    s.materials = vgl::backends::materials_pack(info);
+    s.detail_data = data;
+    s.detail_bytes = bytes;
     return vgl::result::success;
 }
 

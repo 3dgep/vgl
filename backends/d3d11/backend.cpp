@@ -9,6 +9,7 @@
 #include "backends/common/atmosphere_view.hpp"
 #include "backends/common/clouds.hpp"
 #include "backends/common/draw_flags.hpp"
+#include "backends/common/materials.hpp"
 #include "backends/common/stars.hpp"
 #include "common/host_memory.hpp"
 #include "common/pointer_map.hpp"
@@ -51,7 +52,8 @@ constexpr std::uint32_t max_layers = 4;
 // Slots 0 to 3 hold the layers, the next one the mesh's samples, and the last the clouds.
 constexpr std::uint32_t samples_slot = max_layers;
 constexpr std::uint32_t clouds_slot = max_layers + 1;
-constexpr std::uint32_t texture_slots = max_layers + 2;
+constexpr std::uint32_t details_slot = max_layers + 2;
+constexpr std::uint32_t texture_slots = max_layers + 3;
 
 // The Direct3D objects of one render resource. Its address is the handle the context echoes in
 // draw items (vgl_frame_resource_handle_set).
@@ -105,9 +107,19 @@ struct item_constants
     float imagery_coarser = 0.0f;
     float cells = 0.0f;
     float sample_cells = 0.0f;
-    std::array<float, 3> pad = {};
+    std::array<float, 3> detail_offset = {};
 };
 static_assert(sizeof(item_constants) == 208, "item_constants must match terrain.hlsl");
+
+struct material_constants
+{
+    std::array<float, std::size_t{4} * vgl::backends::material_vec4s * VGL_MATERIAL_COUNT_MAX>
+        materials = {};
+    std::int32_t count = 0;
+    float period = 0.0f;
+    std::array<float, 2> pad = {};
+};
+static_assert(sizeof(material_constants) == 400, "material_constants must match terrain.hlsl");
 
 // The host's state that drawing changes (NFR-08; vgl/d3d11.h lists it). Each pointer holds a
 // reference until restored.
@@ -122,11 +134,11 @@ struct saved_state
     DXGI_FORMAT index_format = DXGI_FORMAT_UNKNOWN;
     UINT index_offset = 0;
     ID3D11VertexShader* vertex_shader = nullptr;
-    std::array<ID3D11Buffer*, 2> vs_constants = {};
+    std::array<ID3D11Buffer*, 3> vs_constants = {};
     ID3D11PixelShader* pixel_shader = nullptr;
-    std::array<ID3D11Buffer*, 2> ps_constants = {};
+    std::array<ID3D11Buffer*, 3> ps_constants = {};
     std::array<ID3D11ShaderResourceView*, texture_slots> ps_resources = {};
-    std::array<ID3D11SamplerState*, 2> ps_samplers = {};
+    std::array<ID3D11SamplerState*, 3> ps_samplers = {};
     ID3D11RasterizerState* rasterizer = nullptr;
     ID3D11DepthStencilState* depth_stencil = nullptr;
     UINT stencil_ref = 0;
@@ -164,8 +176,9 @@ struct vgl_d3d11_backend
     ID3D11VertexShader* vertex_shader = nullptr;
     ID3D11PixelShader* pixel_shader = nullptr;
     ID3D11InputLayout* input_layout = nullptr;
-    ID3D11Buffer* frame_buffer = nullptr; // frame_constants
-    ID3D11Buffer* item_buffer = nullptr;  // item_constants
+    ID3D11Buffer* frame_buffer = nullptr;    // frame_constants
+    ID3D11Buffer* item_buffer = nullptr;     // item_constants
+    ID3D11Buffer* material_buffer = nullptr; // material_constants
     ID3D11SamplerState* sampler = nullptr;
     std::array<ID3D11RasterizerState*, 2> rasterizers = {}; // As is, and mirrored.
     ID3D11DepthStencilState* depth_state = nullptr;
@@ -192,6 +205,15 @@ struct vgl_d3d11_backend
     ID3D11Texture2D* cloud_texture = nullptr;
     ID3D11ShaderResourceView* cloud_view = nullptr;
     ID3D11SamplerState* cloud_sampler = nullptr;
+    // The surface materials (backends/common/materials.hpp), and their detail textures with
+    // their mip levels, kept on the CPU to be uploaded again after a reset, as an array texture
+    // made when they are first drawn.
+    vgl::backends::material_set materials;
+    std::uint8_t* detail_data = nullptr;
+    std::size_t detail_bytes = 0;
+    ID3D11Texture2D* detail_texture = nullptr;
+    ID3D11ShaderResourceView* detail_view = nullptr;
+    ID3D11SamplerState* detail_sampler = nullptr;
 
     vgl::common::pointer_map<d3d_resource> resources;
 };
@@ -364,6 +386,11 @@ vgl_result build_pipeline(vgl_d3d11_backend& b, const char* function)
     {
         return VGL_RESULT_BACKEND_ERROR;
     }
+    cb.ByteWidth = sizeof(material_constants);
+    if (failed(b, d->CreateBuffer(&cb, nullptr, &b.material_buffer), function, "a constant buffer"))
+    {
+        return VGL_RESULT_BACKEND_ERROR;
+    }
 
     // Trilinear and anisotropic filtering, with edges clamped: tiles carry their neighbours'
     // pixels in their border instead.
@@ -463,6 +490,20 @@ void forget_resources(vgl_d3d11_backend& b)
     b.resources.clear();
 }
 
+// Frees the CPU copy of the materials' detail textures, and their texture.
+void free_details(vgl_d3d11_backend& b)
+{
+    release(b.detail_sampler);
+    release(b.detail_view);
+    release(b.detail_texture);
+    if (b.detail_data != nullptr)
+    {
+        b.mem.deallocate(b.detail_data, b.detail_bytes, 1);
+    }
+    b.detail_data = nullptr;
+    b.detail_bytes = 0;
+}
+
 // Frees the CPU copy of the clouds, and their texture.
 void free_clouds(vgl_d3d11_backend& b)
 {
@@ -499,6 +540,10 @@ void stop(vgl_d3d11_backend& b)
     release(b.cloud_sampler);
     release(b.cloud_view);
     release(b.cloud_texture);
+    release(b.detail_sampler);
+    release(b.detail_view);
+    release(b.detail_texture);
+    release(b.material_buffer);
     release(b.stars_buffer);
     release(b.stars_blend);
     release(b.stars_layout);
@@ -920,6 +965,73 @@ bool upload_clouds(vgl_d3d11_backend& b)
     return true;
 }
 
+// Creates the materials' detail textures as an array texture with its mip levels, and its
+// sampler, once after each set or reset: a neutral pixel when the host gives none. False if it
+// fails.
+bool upload_details(vgl_d3d11_backend& b)
+{
+    if (b.detail_view != nullptr)
+    {
+        return true;
+    }
+    static constexpr std::uint8_t neutral = 128;
+    const bool any = b.detail_data != nullptr;
+    const std::uint32_t size = any ? b.materials.detail_size : 1;
+    const std::uint32_t layers = any ? b.materials.detail_count : 1;
+    const std::uint32_t levels = vgl::backends::detail_level_count(size);
+    D3D11_TEXTURE2D_DESC desc{};
+    desc.Width = size;
+    desc.Height = size;
+    desc.MipLevels = levels;
+    desc.ArraySize = layers;
+    desc.Format = DXGI_FORMAT_R8_UNORM;
+    desc.SampleDesc.Count = 1;
+    desc.Usage = D3D11_USAGE_IMMUTABLE;
+    desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+    std::array<D3D11_SUBRESOURCE_DATA, std::size_t{12} * VGL_DETAIL_LAYER_COUNT_MAX> data{};
+    for (std::uint32_t l = 0; l < layers; ++l)
+    {
+        for (std::uint32_t k = 0; k < levels; ++k)
+        {
+            const std::size_t s = size >> k;
+            D3D11_SUBRESOURCE_DATA& d = data[std::size_t{l} * levels + k];
+            d.pSysMem = any ? b.detail_data + vgl::backends::detail_level_offset(size, layers, k) +
+                                  l * s * s
+                            : &neutral;
+            d.SysMemPitch = static_cast<UINT>(s);
+        }
+    }
+    // Trilinear and anisotropic, repeating: the detail tiles.
+    D3D11_SAMPLER_DESC s{};
+    s.Filter = D3D11_FILTER_ANISOTROPIC;
+    s.MaxAnisotropy = 16;
+    s.AddressU = D3D11_TEXTURE_ADDRESS_WRAP;
+    s.AddressV = D3D11_TEXTURE_ADDRESS_WRAP;
+    s.AddressW = D3D11_TEXTURE_ADDRESS_WRAP;
+    s.ComparisonFunc = D3D11_COMPARISON_NEVER;
+    s.MaxLOD = D3D11_FLOAT32_MAX;
+    const char* function = "vgl_d3d11_backend_draw";
+    if (failed(b,
+               b.device->CreateTexture2D(&desc, data.data(), &b.detail_texture),
+               function,
+               "the detail textures") ||
+        failed(b,
+               b.device->CreateShaderResourceView(b.detail_texture, nullptr, &b.detail_view),
+               function,
+               "the detail textures' view") ||
+        failed(b,
+               b.device->CreateSamplerState(&s, &b.detail_sampler),
+               function,
+               "the detail textures' sampler"))
+    {
+        release(b.detail_sampler);
+        release(b.detail_view);
+        release(b.detail_texture);
+        return false;
+    }
+    return true;
+}
+
 // Creates the stars' vertex buffer, once after each set or reset; false if there is none.
 bool upload_stars(vgl_d3d11_backend& b)
 {
@@ -1044,10 +1156,23 @@ void draw_items(vgl_d3d11_backend& b,
     dc->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
     dc->VSSetShader(b.vertex_shader, nullptr, 0);
     dc->PSSetShader(b.pixel_shader, nullptr, 0);
-    const std::array<ID3D11Buffer*, 2> constants = {b.frame_buffer, b.item_buffer};
-    dc->VSSetConstantBuffers(0, 2, constants.data());
-    dc->PSSetConstantBuffers(0, 2, constants.data());
-    const std::array<ID3D11SamplerState*, 2> samplers = {b.sampler, b.cloud_sampler};
+    // The materials, where no imagery covers the terrain, with their detail.
+    const vgl::backends::material_set& materials = b.materials;
+    const bool details = materials.count != 0 && upload_details(b);
+    material_constants mc;
+    mc.count = details ? static_cast<std::int32_t>(materials.count) : 0;
+    mc.period = static_cast<float>(materials.period);
+    std::copy(materials.params.begin(), materials.params.end(), mc.materials.begin());
+    if (!write_constants(dc, b.material_buffer, mc))
+    {
+        mc.count = 0;
+    }
+    const std::array<ID3D11Buffer*, 3> constants = {
+        b.frame_buffer, b.item_buffer, b.material_buffer};
+    dc->VSSetConstantBuffers(0, 3, constants.data());
+    dc->PSSetConstantBuffers(0, 3, constants.data());
+    const std::array<ID3D11SamplerState*, 3> samplers = {
+        b.sampler, b.cloud_sampler, b.detail_sampler};
     dc->PSSetSamplers(0, static_cast<UINT>(samplers.size()), samplers.data());
     dc->RSSetState(b.rasterizers[info.mirrored != VGL_FALSE ? 1 : 0]);
     dc->OMSetDepthStencilState(b.depth_state, 0);
@@ -1061,6 +1186,7 @@ void draw_items(vgl_d3d11_backend& b,
     static_cast<void>(vgl_frame_draw_list_get(frame, &items, &count));
     std::array<ID3D11ShaderResourceView*, texture_slots> bound = {};
     bound[clouds_slot] = clouds ? b.cloud_view : nullptr;
+    bound[details_slot] = details ? b.detail_view : nullptr;
     dc->PSSetShaderResources(0, texture_slots, bound.data());
     const ID3D11Buffer* bound_indices = nullptr;
     for (std::uint32_t i = 0; i < count; ++i)
@@ -1082,10 +1208,15 @@ void draw_items(vgl_d3d11_backend& b,
         ic.sample_cells = static_cast<float>(mesh->sample_grid - 1);
         ic.cells = static_cast<float>(mesh->grid > 1 ? mesh->grid - 1 : 0);
         ic.level = static_cast<float>(item.tile.level);
+        if (mc.count != 0)
+        {
+            ic.detail_offset = vgl::backends::detail_offset(item.centre, materials.period);
+        }
 
         // The top layers, if there are more than a draw can blend.
         std::array<ID3D11ShaderResourceView*, texture_slots> views = {};
         views[clouds_slot] = bound[clouds_slot];
+        views[details_slot] = bound[details_slot];
         const std::uint32_t used = std::min(item.layer_count, max_layers);
         const std::uint32_t first = item.first_layer + item.layer_count - used;
         std::uint32_t drawn_layers = 0;
@@ -1230,6 +1361,7 @@ extern "C" VGL_D3D11_API vgl_result vgl_d3d11_backend_destroy(vgl_d3d11_backend*
     stop(*backend);
     free_stars(*backend);
     free_clouds(*backend);
+    free_details(*backend);
     // A later consumer of the context must receive every resource again.
     static_cast<void>(vgl_context_resources_reset(backend->context));
     const memory mem = backend->mem;
@@ -1317,6 +1449,52 @@ extern "C" VGL_D3D11_API vgl_result vgl_d3d11_backend_clouds_set(vgl_d3d11_backe
     free_clouds(b);
     b.cloud_data = data;
     b.cloud_levels = levels;
+    return VGL_RESULT_SUCCESS;
+}
+
+extern "C" VGL_D3D11_API vgl_result
+vgl_d3d11_backend_materials_set(vgl_d3d11_backend* backend, const vgl_materials_info* info_in)
+{
+    if (backend == nullptr)
+    {
+        return VGL_RESULT_INVALID_ARGUMENT;
+    }
+    vgl_d3d11_backend& b = *backend;
+    vgl_materials_info info{};
+    if (info_in != nullptr)
+    {
+        const vgl_result r = vgl::common::read_versioned(info_in, sizeof(vgl_materials_info), info);
+        if (r != VGL_RESULT_SUCCESS)
+        {
+            log(b,
+                VGL_LOG_LEVEL_ERROR,
+                "vgl_d3d11_backend_materials_set: %s",
+                r == VGL_RESULT_NOT_SUPPORTED ? "info has fields from a newer version set"
+                                              : "info->struct_size is too small");
+            return r;
+        }
+        if (const char* problem = vgl::backends::materials_check(info); problem != nullptr)
+        {
+            log(b, VGL_LOG_LEVEL_ERROR, "vgl_d3d11_backend_materials_set: %s", problem);
+            return VGL_RESULT_INVALID_ARGUMENT;
+        }
+    }
+    std::uint8_t* data = nullptr;
+    std::size_t bytes = 0;
+    if (info.detail_count != 0)
+    {
+        bytes = vgl::backends::detail_bytes(info.detail_size, info.detail_count);
+        data = static_cast<std::uint8_t*>(b.mem.allocate(bytes, 1));
+        if (data == nullptr)
+        {
+            return VGL_RESULT_OUT_OF_MEMORY;
+        }
+        vgl::backends::detail_levels_build(info.details, info.detail_size, info.detail_count, data);
+    }
+    free_details(b);
+    b.materials = vgl::backends::materials_pack(info);
+    b.detail_data = data;
+    b.detail_bytes = bytes;
     return VGL_RESULT_SUCCESS;
 }
 

@@ -10,6 +10,7 @@
 #include "backends/common/atmosphere_view.hpp"
 #include "backends/common/clouds.hpp"
 #include "backends/common/draw_flags.hpp"
+#include "backends/common/materials.hpp"
 #include "backends/common/stars.hpp"
 #include "common/host_memory.hpp"
 #include "common/pointer_map.hpp"
@@ -42,10 +43,12 @@ enum class resource_kind : std::uint8_t
 // Imagery layers a draw blends; a tile with more draws the top ones.
 constexpr std::uint32_t max_layers = 4;
 
-// Units 0 to 3 hold the layers, the next one the mesh's samples, and the last the clouds.
+// Units 0 to 3 hold the layers, the next one the mesh's samples, then the clouds, and the last
+// the materials' detail textures, an array texture.
 constexpr std::uint32_t samples_unit = max_layers;
 constexpr std::uint32_t clouds_unit = max_layers + 1;
-constexpr std::uint32_t texture_units = max_layers + 2;
+constexpr std::uint32_t details_unit = max_layers + 2;
+constexpr std::uint32_t texture_units = max_layers + 3;
 
 // The OpenGL objects of one render resource. Its address is the handle the context echoes in
 // draw items (vgl_frame_resource_handle_set).
@@ -99,6 +102,7 @@ struct saved_state
     GLint active_texture = 0;
     std::array<GLint, texture_units> textures = {};
     std::array<GLint, texture_units> samplers = {};
+    GLint detail_array = 0; // The array texture bound to the details' unit.
     GLint unpack_buffer = 0;
     GLint unpack_alignment = 0;
     GLint unpack_row_length = 0;
@@ -154,6 +158,20 @@ struct vgl_gl_backend
     GLuint cloud_texture = 0;
     GLuint cloud_sampler = 0;
 
+    // The surface materials (backends/common/materials.hpp), and their detail textures with
+    // their mip levels, kept on the CPU to be uploaded again after a reset, as an array texture
+    // made when they are first drawn: a neutral pixel when the host gives none.
+    vgl::backends::material_set materials;
+    std::uint8_t* detail_data = nullptr;
+    std::size_t detail_bytes = 0;
+    GLuint detail_texture = 0;
+    GLuint detail_sampler = 0;
+    GLint u_material_count = -1;
+    GLint u_materials = -1;
+    GLint u_details = -1;
+    GLint u_detail_offset = -1;
+    GLint u_detail_period = -1;
+
     // The stars: the host's, as quads (backends/common/stars.hpp), kept on the CPU to be
     // uploaded again after a reset. The buffer is made when they are first drawn.
     vgl::backends::star_vertex* star_vertices = nullptr;
@@ -207,10 +225,11 @@ void log(const vgl_gl_backend& b, vgl_log_level level, const char* format, ...) 
 GLuint compile_shader(const vgl_gl_backend& b, const char* function, GLenum type, const char* body)
 {
     const functions& gl = b.gl;
-    const std::array<const GLchar*, 4> sources{
+    const std::array<const GLchar*, 5> sources{
         b.dev.es ? es_preamble : desktop_preamble,
         b.depth == VGL_DEPTH_CONVENTION_LOGARITHMIC ? logarithmic_define : "",
         vgl::backends::atmosphere_shader,
+        vgl::backends::materials_shader,
         body,
     };
     const GLuint shader = gl.CreateShader(type);
@@ -343,6 +362,11 @@ vgl_result build_program(vgl_gl_backend& b, const char* function)
     b.u_sea = gl.GetUniformLocation(program, "u_sea");
     b.u_samples = gl.GetUniformLocation(program, "u_samples");
     b.u_sample_cells = gl.GetUniformLocation(program, "u_sample_cells");
+    b.u_material_count = gl.GetUniformLocation(program, "u_material_count");
+    b.u_materials = gl.GetUniformLocation(program, "u_materials");
+    b.u_details = gl.GetUniformLocation(program, "u_details");
+    b.u_detail_offset = gl.GetUniformLocation(program, "u_detail_offset");
+    b.u_detail_period = gl.GetUniformLocation(program, "u_detail_period");
     const std::array<const char*, max_layers> names = {
         "u_layer0", "u_layer1", "u_layer2", "u_layer3"};
     for (std::uint32_t k = 0; k < max_layers; ++k)
@@ -422,6 +446,17 @@ void forget_resources(vgl_gl_backend& b, bool delete_objects)
     b.resources.clear();
 }
 
+// Frees the CPU copy of the materials' detail textures.
+void free_details(vgl_gl_backend& b)
+{
+    if (b.detail_data != nullptr)
+    {
+        b.mem.deallocate(b.detail_data, b.detail_bytes, 1);
+    }
+    b.detail_data = nullptr;
+    b.detail_bytes = 0;
+}
+
 // Frees the CPU copy of the clouds.
 void free_clouds(vgl_gl_backend& b)
 {
@@ -461,6 +496,11 @@ void stop(vgl_gl_backend& b, bool delete_objects)
             b.gl.DeleteTextures(1, &b.cloud_texture);
             b.gl.DeleteSamplers(1, &b.cloud_sampler);
         }
+        if (b.detail_texture != 0)
+        {
+            b.gl.DeleteTextures(1, &b.detail_texture);
+            b.gl.DeleteSamplers(1, &b.detail_sampler);
+        }
         b.gl.DeleteProgram(b.stars_program);
         if (b.stars_vertex_array != 0)
         {
@@ -474,6 +514,8 @@ void stop(vgl_gl_backend& b, bool delete_objects)
     b.sky_vertex_array = 0;
     b.cloud_texture = 0;
     b.cloud_sampler = 0;
+    b.detail_texture = 0;
+    b.detail_sampler = 0;
     b.stars_program = 0;
     b.stars_buffer = 0;
     b.stars_vertex_array = 0;
@@ -523,6 +565,8 @@ saved_state save_state(const vgl_gl_backend& b)
         gl.GetIntegerv(GL_TEXTURE_BINDING_2D, &s.textures[k]);
         gl.GetIntegerv(GL_SAMPLER_BINDING, &s.samplers[k]);
     }
+    gl.ActiveTexture(GL_TEXTURE0 + details_unit);
+    gl.GetIntegerv(GL_TEXTURE_BINDING_2D_ARRAY, &s.detail_array);
     gl.GetIntegerv(GL_PIXEL_UNPACK_BUFFER_BINDING, &s.unpack_buffer);
     gl.GetIntegerv(GL_UNPACK_ALIGNMENT, &s.unpack_alignment);
     gl.GetIntegerv(GL_UNPACK_ROW_LENGTH, &s.unpack_row_length);
@@ -582,6 +626,8 @@ void restore_state(const vgl_gl_backend& b, const saved_state& s)
         gl.BindTexture(GL_TEXTURE_2D, static_cast<GLuint>(s.textures[k]));
         gl.BindSampler(k, static_cast<GLuint>(s.samplers[k]));
     }
+    gl.ActiveTexture(GL_TEXTURE0 + details_unit);
+    gl.BindTexture(GL_TEXTURE_2D_ARRAY, static_cast<GLuint>(s.detail_array));
     gl.ActiveTexture(static_cast<GLenum>(s.active_texture));
     gl.BindBuffer(GL_PIXEL_UNPACK_BUFFER, static_cast<GLuint>(s.unpack_buffer));
     gl.PixelStorei(GL_UNPACK_ALIGNMENT, s.unpack_alignment);
@@ -888,6 +934,55 @@ void bind_clouds(vgl_gl_backend& b)
     gl.BindSampler(clouds_unit, b.cloud_sampler);
 }
 
+// Uploads the materials' detail textures as an array texture with its mip levels, once after
+// each set or reset, and binds it and its sampler to their unit.
+void bind_details(vgl_gl_backend& b)
+{
+    const functions& gl = b.gl;
+    gl.ActiveTexture(GL_TEXTURE0 + details_unit);
+    if (b.detail_texture == 0)
+    {
+        // Without the host's, one neutral pixel, so that the sampler has a texture.
+        static constexpr std::uint8_t neutral = 128;
+        const bool any = b.detail_data != nullptr;
+        const std::uint32_t size = any ? b.materials.detail_size : 1;
+        const std::uint32_t layers = any ? b.materials.detail_count : 1;
+        const std::uint32_t levels = vgl::backends::detail_level_count(size);
+        gl.GenTextures(1, &b.detail_texture);
+        gl.BindTexture(GL_TEXTURE_2D_ARRAY, b.detail_texture);
+        gl.TexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_BASE_LEVEL, 0);
+        gl.TexParameteri(GL_TEXTURE_2D_ARRAY, GL_TEXTURE_MAX_LEVEL, static_cast<GLint>(levels) - 1);
+        gl.PixelStorei(GL_UNPACK_ALIGNMENT, 1);
+        for (std::uint32_t k = 0; k < levels; ++k)
+        {
+            const auto s = static_cast<GLsizei>(size >> k);
+            gl.TexImage3D(GL_TEXTURE_2D_ARRAY,
+                          static_cast<GLint>(k),
+                          static_cast<GLint>(GL_R8),
+                          s,
+                          s,
+                          static_cast<GLsizei>(layers),
+                          0,
+                          GL_RED,
+                          GL_UNSIGNED_BYTE,
+                          any ? b.detail_data + vgl::backends::detail_level_offset(size, layers, k)
+                              : &neutral);
+        }
+        // Trilinear, anisotropic where the device has it, and repeating: the detail tiles.
+        gl.GenSamplers(1, &b.detail_sampler);
+        gl.SamplerParameteri(b.detail_sampler, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
+        gl.SamplerParameteri(b.detail_sampler, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        gl.SamplerParameteri(b.detail_sampler, GL_TEXTURE_WRAP_S, GL_REPEAT);
+        gl.SamplerParameteri(b.detail_sampler, GL_TEXTURE_WRAP_T, GL_REPEAT);
+        if (b.dev.max_anisotropy > 1.0f)
+        {
+            gl.SamplerParameterf(b.detail_sampler, GL_TEXTURE_MAX_ANISOTROPY, b.dev.max_anisotropy);
+        }
+    }
+    gl.BindTexture(GL_TEXTURE_2D_ARRAY, b.detail_texture);
+    gl.BindSampler(details_unit, b.detail_sampler);
+}
+
 // Uploads the stars into a buffer and vertex array, once after each set or reset.
 void upload_stars(vgl_gl_backend& b)
 {
@@ -1103,6 +1198,18 @@ void draw_items(vgl_gl_backend& b,
     // The samples' texture has its own nearest filtering.
     gl.Uniform1i(b.u_samples, static_cast<GLint>(samples_unit));
     gl.BindSampler(samples_unit, 0);
+    // The materials, where no imagery covers the terrain, with their detail on its own unit.
+    const vgl::backends::material_set& materials = b.materials;
+    gl.Uniform1i(b.u_material_count, static_cast<GLint>(materials.count));
+    gl.Uniform1i(b.u_details, static_cast<GLint>(details_unit));
+    if (materials.count != 0)
+    {
+        gl.Uniform4fv(b.u_materials,
+                      static_cast<GLsizei>(materials.count * vgl::backends::material_vec4s),
+                      materials.params.data());
+        gl.Uniform1f(b.u_detail_period, static_cast<GLfloat>(materials.period));
+        bind_details(b);
+    }
     // The layers' and samples' units start empty; the clouds' keeps what bind_clouds bound.
     std::array<GLuint, texture_units> bound = {};
     for (std::uint32_t k = 0; k < clouds_unit; ++k)
@@ -1154,6 +1261,12 @@ void draw_items(vgl_gl_backend& b,
                      static_cast<GLfloat>(item.centre.x),
                      static_cast<GLfloat>(item.centre.y),
                      static_cast<GLfloat>(item.centre.z));
+        if (materials.count != 0)
+        {
+            const std::array<float, 3> offset =
+                vgl::backends::detail_offset(item.centre, materials.period);
+            gl.Uniform3f(b.u_detail_offset, offset[0], offset[1], offset[2]);
+        }
         if (vgl::backends::shader_debug_bits(info.debug_views, info.features) != 0)
         {
             gl.Uniform1f(b.u_level, static_cast<GLfloat>(item.tile.level));
@@ -1289,6 +1402,7 @@ extern "C" VGL_GL_API vgl_result vgl_gl_backend_destroy(vgl_gl_backend* backend)
     stop(*backend, true);
     free_stars(*backend);
     free_clouds(*backend);
+    free_details(*backend);
     // A later consumer of the context must receive every resource again.
     static_cast<void>(vgl_context_resources_reset(backend->context));
     const memory mem = backend->mem;
@@ -1384,6 +1498,59 @@ extern "C" VGL_GL_API vgl_result vgl_gl_backend_clouds_set(vgl_gl_backend* backe
     }
     b.cloud_data = data;
     b.cloud_levels = levels;
+    return VGL_RESULT_SUCCESS;
+}
+
+extern "C" VGL_GL_API vgl_result vgl_gl_backend_materials_set(vgl_gl_backend* backend,
+                                                              const vgl_materials_info* info_in)
+{
+    if (backend == nullptr)
+    {
+        return VGL_RESULT_INVALID_ARGUMENT;
+    }
+    vgl_gl_backend& b = *backend;
+    vgl_materials_info info{};
+    if (info_in != nullptr)
+    {
+        const vgl_result r = vgl::common::read_versioned(info_in, sizeof(vgl_materials_info), info);
+        if (r != VGL_RESULT_SUCCESS)
+        {
+            log(b,
+                VGL_LOG_LEVEL_ERROR,
+                "vgl_gl_backend_materials_set: %s",
+                r == VGL_RESULT_NOT_SUPPORTED ? "info has fields from a newer version set"
+                                              : "info->struct_size is too small");
+            return r;
+        }
+        if (const char* problem = vgl::backends::materials_check(info); problem != nullptr)
+        {
+            log(b, VGL_LOG_LEVEL_ERROR, "vgl_gl_backend_materials_set: %s", problem);
+            return VGL_RESULT_INVALID_ARGUMENT;
+        }
+    }
+    std::uint8_t* data = nullptr;
+    std::size_t bytes = 0;
+    if (info.detail_count != 0)
+    {
+        bytes = vgl::backends::detail_bytes(info.detail_size, info.detail_count);
+        data = static_cast<std::uint8_t*>(b.mem.allocate(bytes, 1));
+        if (data == nullptr)
+        {
+            return VGL_RESULT_OUT_OF_MEMORY;
+        }
+        vgl::backends::detail_levels_build(info.details, info.detail_size, info.detail_count, data);
+    }
+    free_details(b);
+    if (b.detail_texture != 0)
+    {
+        b.gl.DeleteTextures(1, &b.detail_texture);
+        b.gl.DeleteSamplers(1, &b.detail_sampler);
+        b.detail_texture = 0;
+        b.detail_sampler = 0;
+    }
+    b.materials = vgl::backends::materials_pack(info);
+    b.detail_data = data;
+    b.detail_bytes = bytes;
     return VGL_RESULT_SUCCESS;
 }
 

@@ -30,6 +30,7 @@
 #include "sample_camera.hpp"
 #include "sample_check.hpp"
 #include "stars.hpp"
+#include "surface.hpp"
 #include "terrain.hpp"
 #include <imgui_impl_opengl3.h>
 
@@ -48,6 +49,7 @@
 #include <cstring>
 #include <fstream>
 #include <imgui_impl_glfw.h>
+#include <limits>
 #include <numbers>
 #include <string>
 #include <thread>
@@ -299,13 +301,14 @@ void toggle_walking(
     c.altitude = s.ground + eye_height;
 }
 
-// The highest place of the coarsest octaves on a grid of the planet, for the check to land on,
-// from the terrain itself so that it does not depend on loading: land, in hills.
+// The place of the coarsest octaves on a grid of the planet that is nearest 1,800 m high, for the
+// check to land on, from the terrain itself so that it does not depend on loading: uplands,
+// between the grass and the snow.
 sample::camera landing_place()
 {
     sample::camera c;
     c.planet = planet_shape;
-    double best = -planet::height_bound;
+    double best = std::numeric_limits<double>::infinity();
     for (int lat = -60; lat <= 60; lat += 3)
     {
         for (int lon = -180; lon < 180; lon += 3)
@@ -313,10 +316,10 @@ sample::camera landing_place()
             const auto p = vgl::ellipsoid_geodetic_to_ecef(
                 planet_shape,
                 {vgl::degrees_to_radians(lat + 0.37), vgl::degrees_to_radians(lon + 0.61), 0.0});
-            const double h = planet::height(p->x, p->y, p->z, 0, 6);
-            if (h > best)
+            const double off = std::fabs(planet::height(p->x, p->y, p->z, 0, 6) - 1800.0);
+            if (off < best)
             {
-                best = h;
+                best = off;
                 c.latitude = lat + 0.37;
                 c.longitude = lon + 0.61;
             }
@@ -441,6 +444,14 @@ int run_check(const options& o,
         return 1;
     }
     static_cast<void>(backend->stars_set(sample::sky_stars()));
+    // The surface's materials, where there is no imagery: all of the planet.
+    planet::surface surface;
+    planet::surface_make(surface);
+    if (backend->materials_set(&surface.info) != vgl::result::success)
+    {
+        std::fprintf(stderr, "could not set the surface's materials\n");
+        return 1;
+    }
     target t;
     if (!target_create(gl, t, 640, 360))
     {
@@ -611,6 +622,14 @@ int run_interactive(GLFWwindow* window,
         return 1;
     }
     static_cast<void>(backend->stars_set(sample::sky_stars()));
+    // The surface's materials, where there is no imagery: all of the planet.
+    planet::surface surface;
+    planet::surface_make(surface);
+    if (backend->materials_set(&surface.info) != vgl::result::success)
+    {
+        std::fprintf(stderr, "could not set the surface's materials\n");
+        return 1;
+    }
 
     sample::overlay ui;
     sample::globe_navigation nav;

@@ -40,6 +40,7 @@ out vec3 v_position; // Camera space.
 out vec3 v_up;       // The vertical, in camera space.
 out float v_skirt;   // Above 0 on the skirts, with the sea surface.
 out vec2 v_uv;
+out vec3 v_local;    // Relative to the tile's centre, along the ECEF axes: the materials' detail.
 
 #ifdef VGL_LOGARITHMIC_DEPTH
 uniform float u_log_depth; // 2 / log2(far + 1)
@@ -68,6 +69,7 @@ void main()
     v_position = p.xyz;
     v_up = mat3(u_model_view) * up;
     v_uv = a_uv;
+    v_local = a_position;
     gl_Position = u_projection * p;
 #ifdef VGL_LOGARITHMIC_DEPTH
     // The distance along the view axis, so orthographic projections work too. The clip-space
@@ -83,6 +85,7 @@ in vec3 v_position;
 in vec3 v_up;
 in float v_skirt;
 in vec2 v_uv;
+in vec3 v_local;
 uniform int u_sea;
 uniform mat4 u_model_view;
 uniform vec4 u_geoid;
@@ -117,6 +120,16 @@ uniform sampler2D u_layer0;
 uniform sampler2D u_layer1;
 uniform sampler2D u_layer2;
 uniform sampler2D u_layer3;
+
+// Surface materials (materials.glsl), where no imagery covers the terrain: how many, three vec4s
+// each, the detail textures' layers, the tile's centre along the ECEF axes and its offset into
+// the detail's repeats (materials.hpp), and the near detail's period in metres.
+uniform int u_material_count;
+uniform vec4 u_materials[24];
+uniform highp sampler2DArray u_details;
+uniform vec3 u_centre;
+uniform vec3 u_detail_offset;
+uniform float u_detail_period;
 
 // Debug views (vgl_debug_view), and what they show.
 uniform int u_debug;              // The bits: the debug views, and contour lines.
@@ -234,6 +247,56 @@ float wire_lines(float g, float w)
     return mix(fine, coarse, level - k);
 }
 
+// The detail of a layer at a fragment: three planar projections of the position along the ECEF
+// axes, blended by the normal, with gradients taken outside the materials' loop, where some
+// fragments skip a material.
+float detail(float layer, vec3 w, vec2 x, vec2 y, vec2 z, vec4 gx, vec4 gy, vec4 gz)
+{
+    return w.x * textureGrad(u_details, vec3(x, layer), gx.xy, gx.zw).r +
+           w.y * textureGrad(u_details, vec3(y, layer), gy.xy, gy.zw).r +
+           w.z * textureGrad(u_details, vec3(z, layer), gz.xy, gz.zw).r;
+}
+
+// The materials painted over a colour, in order, at a height above mean sea level, for a unit
+// normal along the ECEF axes.
+vec3 materials(vec3 below, float height, vec3 normal)
+{
+    float slope = vgl_slope_degrees(normal, normalize(u_centre + v_local));
+    vec3 w = vgl_triplanar_weights(normal);
+    vec3 c = (u_detail_offset + v_local) / u_detail_period; // In near periods.
+    vec3 f = c / 8.0;                                        // In far periods.
+    vec4 gnx = vec4(dFdx(c.yz), dFdy(c.yz));
+    vec4 gny = vec4(dFdx(c.xz), dFdy(c.xz));
+    vec4 gnz = vec4(dFdx(c.xy), dFdy(c.xy));
+    vec4 gfx = gnx / 8.0;
+    vec4 gfy = gny / 8.0;
+    vec4 gfz = gnz / 8.0;
+    vec3 color = below;
+    for (int i = 0; i < 8; ++i)
+    {
+        if (i >= u_material_count)
+        {
+            break;
+        }
+        vec4 a = u_materials[3 * i];
+        vec4 h = u_materials[3 * i + 1];
+        float weight = vgl_material_weight(h, u_materials[3 * i + 2], height, slope);
+        if (weight <= 0.0)
+        {
+            continue;
+        }
+        vec3 m = a.rgb;
+        if (h.w >= 0.0 && a.w > 0.0)
+        {
+            float near_detail = detail(h.w, w, c.yz, c.xz, c.xy, gnx, gny, gnz);
+            float far_detail = detail(h.w, w, f.yz, f.xz, f.xy, gfx, gfy, gfz);
+            m = vgl_detail_shade(m, near_detail, far_detail, a.w);
+        }
+        color = mix(color, m, weight);
+    }
+    return color;
+}
+
 vec3 blend(vec3 below, sampler2D layer, vec4 uv, float opacity)
 {
     vec4 texel = texture(layer, v_uv * uv.xy + uv.zw);
@@ -251,8 +314,12 @@ void main()
     vec3 n = normalize(mat3(u_model_view) * normal);
     vec3 l = dot(u_light, u_light) > 0.0 ? u_light : normalize(-v_position);
     float diffuse = max(dot(n, l), 0.0);
-    // The height colours show where no imagery covers the terrain.
+    // The height colours, or the materials, show where no imagery covers the terrain.
     vec3 albedo = height_color(height);
+    if (u_material_count > 0 && (u_debug & 8) == 0)
+    {
+        albedo = materials(albedo, height, normalize(normal));
+    }
     if (u_layer_count > 0 && (u_debug & 8) == 0)
     {
         albedo = blend(albedo, u_layer0, u_layer_uv[0], u_layer_opacity.x);

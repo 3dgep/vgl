@@ -92,6 +92,20 @@ void check_place(vgl_depth_convention depth,
                  const vgl_context_statistics& s,
                  const image& pixels);
 
+// Surface materials for the backends' checks (vgl_material): one, magenta, everywhere, shaded by
+// a checker detail texture. info points into the rest, which must stay where it is.
+struct check_materials
+{
+    std::array<vgl_material, 1> materials{};
+    std::vector<std::uint8_t> details;
+    vgl_materials_info info{};
+};
+void check_materials_make(check_materials& m);
+
+// The checks of an image drawn with the check materials over terrain without imagery, without
+// the atmosphere: the globe is magenta, lit and shaded but not another colour.
+void check_materials_image(const image& pixels);
+
 // Where the conventions resolve depth well, they draw the same image: images[c][i] is the
 // image of conventions[c] at places[i], and conventions[0] is the reference. A conventional
 // depth buffer loses distant detail, so it is held to a looser bound.

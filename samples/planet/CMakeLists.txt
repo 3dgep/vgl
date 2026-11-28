@@ -9,7 +9,7 @@ if(NOT TARGET vgl_imgui_glfw_gl3 OR EMSCRIPTEN)
     return()
 endif()
 
-add_executable(vgl_planet_sample main.cpp terrain.cpp terrain.hpp)
+add_executable(vgl_planet_sample main.cpp surface.cpp surface.hpp terrain.cpp terrain.hpp)
 set_target_properties(vgl_planet_sample PROPERTIES
     OUTPUT_NAME vgl-planet ARCHIVE_OUTPUT_NAME vgl-planet-sample)
 target_link_libraries(vgl_planet_sample PRIVATE

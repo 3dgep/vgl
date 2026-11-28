@@ -15,6 +15,7 @@
 #define VGL_STATIC static
 #define VGL_ATAN2(y, x) atan2(y, x)
 #include "../common/atmosphere.glsl"
+#include "../common/materials.glsl"
 
 // Per frame (backend.cpp, frame_constants).
 cbuffer frame_constants : register(b0)
@@ -68,7 +69,17 @@ cbuffer item_constants : register(b1)
     float u_imagery_coarser; // Levels by which the top layer is coarser than the tile.
     float u_cells;           // The mesh's grid cells along a side, for the wireframe.
     float u_sample_cells;    // Samples along a side, less one.
-    float3 u_item_pad;
+    float3 u_detail_offset;  // The tile's offset into the materials' detail (materials.hpp).
+};
+
+// Surface materials (materials.glsl), where no imagery covers the terrain: three float4s each,
+// how many, and the near detail's period in metres.
+cbuffer material_constants : register(b2)
+{
+    float4 u_materials[24];
+    int u_material_count;
+    float u_detail_period;
+    float2 u_material_pad;
 };
 
 Texture2D u_layer0 : register(t0);
@@ -82,6 +93,9 @@ SamplerState u_sampler : register(s0);
 // The clouds' coverage (atmosphere.glsl), round the globe in longitude.
 Texture2D<float> u_clouds : register(t5);
 SamplerState u_cloud_sampler : register(s1);
+// The materials' detail textures, repeating.
+Texture2DArray<float> u_details : register(t6);
+SamplerState u_detail_sampler : register(s2);
 
 struct vertex_input
 {
@@ -97,6 +111,7 @@ struct varyings
     float3 up : NORMAL;         // The vertical, in camera space.
     float skirt : TEXCOORD1;    // Above 0 on the skirts, with the sea surface.
     float2 uv : TEXCOORD0;
+    float3 local : TEXCOORD3; // Relative to the tile's centre, along the ECEF axes.
 #ifdef VGL_LOGARITHMIC_DEPTH
     float log_depth : TEXCOORD2; // 1 + the camera distance
 #endif
@@ -125,6 +140,7 @@ varyings vs_main(vertex_input v)
     o.position = p.xyz;
     o.up = mul((float3x3)u_model_view, up);
     o.uv = v.uv;
+    o.local = v.position;
     o.clip = mul(u_projection, p);
 #ifdef VGL_LOGARITHMIC_DEPTH
     // The distance along the view axis, so orthographic projections work too. The clip-space
@@ -241,6 +257,54 @@ struct pixel_output
 #endif
 };
 
+// The detail of a layer at a pixel: three planar projections of the position along the ECEF
+// axes, blended by the normal, with gradients taken outside the materials' loop.
+float detail(float layer, float3 w, float2 x, float2 y, float2 z, float4 gx, float4 gy, float4 gz)
+{
+    return w.x * u_details.SampleGrad(u_detail_sampler, float3(x, layer), gx.xy, gx.zw) +
+           w.y * u_details.SampleGrad(u_detail_sampler, float3(y, layer), gy.xy, gy.zw) +
+           w.z * u_details.SampleGrad(u_detail_sampler, float3(z, layer), gz.xy, gz.zw);
+}
+
+// The materials painted over a colour, in order, at a height above mean sea level, for a unit
+// normal along the ECEF axes.
+float3 materials(float3 below, float height, float3 normal, float3 local)
+{
+    float slope = vgl_slope_degrees(normal, normalize(u_centre + local));
+    float3 w = vgl_triplanar_weights(normal);
+    float3 c = (u_detail_offset + local) / u_detail_period; // In near periods.
+    float3 f = c / 8.0;                                      // In far periods.
+    float4 gnx = float4(ddx(c.yz), ddy(c.yz));
+    float4 gny = float4(ddx(c.xz), ddy(c.xz));
+    float4 gnz = float4(ddx(c.xy), ddy(c.xy));
+    float4 gfx = gnx / 8.0;
+    float4 gfy = gny / 8.0;
+    float4 gfz = gnz / 8.0;
+    float3 color = below;
+    [loop] for (int k = 0; k < 8; ++k)
+    {
+        if (k >= u_material_count)
+        {
+            break;
+        }
+        float4 a = u_materials[3 * k];
+        float4 h = u_materials[3 * k + 1];
+        float weight = vgl_material_weight(h, u_materials[3 * k + 2], height, slope);
+        if (weight > 0.0)
+        {
+            float3 m = a.rgb;
+            if (h.w >= 0.0 && a.w > 0.0)
+            {
+                float near_detail = detail(h.w, w, c.yz, c.xz, c.xy, gnx, gny, gnz);
+                float far_detail = detail(h.w, w, f.yz, f.xz, f.xy, gfx, gfy, gfz);
+                m = vgl_detail_shade(m, near_detail, far_detail, a.w);
+            }
+            color = lerp(color, m, weight);
+        }
+    }
+    return color;
+}
+
 pixel_output ps_main(varyings i)
 {
     vgl_planet_set(u_camera_km, u_camera_height);
@@ -252,9 +316,13 @@ pixel_output ps_main(varyings i)
     float3 n = normalize(mul((float3x3)u_model_view, normal));
     float3 l = dot(u_light, u_light) > 0.0 ? u_light : normalize(-i.position);
     float diffuse = max(dot(n, l), 0.0);
-    // The height colours show where no imagery covers the terrain.
+    // The height colours, or the materials, show where no imagery covers the terrain.
     float3 albedo = height_color(height);
     bool imagery = (u_debug & 8) == 0;
+    if (u_material_count > 0 && imagery)
+    {
+        albedo = materials(albedo, height, normalize(normal), i.local);
+    }
     if (u_layer_count > 0 && imagery)
     {
         albedo = blend(albedo, u_layer0, i.uv, u_layer_uv[0], u_layer_opacity.x);

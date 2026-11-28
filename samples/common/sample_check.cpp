@@ -136,6 +136,58 @@ int failures()
     return failure_count;
 }
 
+void check_materials_make(check_materials& m)
+{
+    constexpr std::uint32_t size = 16;
+    constexpr float any = 1.0e30f;
+    m.materials = {{{{0.9f, 0.1f, 0.9f}, 0.5f, -any, any, 0.0f, 0, 0.0f, 90.0f, 0.0f, 0.0f}}};
+    m.details.resize(std::size_t{size} * size);
+    for (std::uint32_t y = 0; y < size; ++y)
+    {
+        for (std::uint32_t x = 0; x < size; ++x)
+        {
+            m.details[std::size_t{y} * size + x] = ((x / 4 + y / 4) % 2) != 0 ? 200 : 56;
+        }
+    }
+    m.info = {};
+    m.info.struct_size = sizeof(m.info);
+    m.info.material_count = 1;
+    m.info.materials = m.materials.data();
+    m.info.material_size = sizeof(vgl_material);
+    m.info.detail_size = size;
+    m.info.detail_count = 1;
+    m.info.details = m.details.data();
+}
+
+void check_materials_image(const image& pixels)
+{
+    std::size_t covered = 0;
+    std::size_t magenta = 0;
+    for (int y = 0; y < pixels.height; ++y)
+    {
+        for (int x = 0; x < pixels.width; ++x)
+        {
+            if (!covered_pixel(pixels, x, y))
+            {
+                continue;
+            }
+            ++covered;
+            const std::size_t k =
+                (static_cast<std::size_t>(y) * static_cast<std::size_t>(pixels.width) +
+                 static_cast<std::size_t>(x)) *
+                4;
+            const int r = pixels.pixels[k];
+            const int g = pixels.pixels[k + 1];
+            const int b = pixels.pixels[k + 2];
+            magenta += 2 * r > 3 * g && 2 * b > 3 * g ? 1u : 0u;
+        }
+    }
+    const double share =
+        covered == 0 ? 0.0 : static_cast<double>(magenta) / static_cast<double>(covered);
+    std::printf("materials: %.0f%% of the globe in the material's colour\n", 100.0 * share);
+    expect(covered > 0 && share > 0.95, "the materials colour the terrain without imagery");
+}
+
 void check_place(vgl_depth_convention depth,
                  const place& p,
                  int frames,

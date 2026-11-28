@@ -80,6 +80,13 @@ public:
         return static_cast<result>(vgl_gl_backend_clouds_set(handle_, coverage, width, height));
     }
 
+    // Sets the surface materials that colour terrain without imagery
+    // (vgl_gl_backend_materials_set); null removes them.
+    [[nodiscard]] result materials_set(const vgl_materials_info* info) noexcept
+    {
+        return static_cast<result>(vgl_gl_backend_materials_set(handle_, info));
+    }
+
     // Recovers from a lost OpenGL context, on the new one (vgl_gl_backend_device_reset).
     [[nodiscard]] result device_reset() noexcept
     {

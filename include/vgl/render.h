@@ -61,6 +61,74 @@ typedef struct vgl_star
     float reserved; /**< 0 */
 } vgl_star;
 
+/**
+ * A surface material, for the backends that colour terrain without imagery by materials
+ * (design document, section 7.7), such as a generated planet's: a colour where the terrain's
+ * height and slope lie within ranges, fading out over a blend beyond each end, with an
+ * optional detail texture that shades it up close. Materials are painted in order over the
+ * height colours, each over what is below it by how much it applies, so that later ones (snow,
+ * say) cover earlier ones (rock, grass).
+ */
+typedef struct vgl_material
+{
+    /** The colour, 0 to 1 per channel, encoded as imagery is (sRGB). */
+    float color[3];
+    /** How strongly the detail texture lightens and darkens the colour, 0 to 1. */
+    float detail_strength;
+    /** Heights above mean sea level, in metres, between which the material applies fully. */
+    float min_height;
+    float max_height;
+    /** Metres over which it fades out below min_height and above max_height; 0 is a sharp edge. */
+    float height_blend;
+    /** The layer of the detail textures (vgl_materials_info) that shades it, or
+     * VGL_MATERIAL_NO_DETAIL. */
+    uint32_t detail_layer;
+    /** Slopes, in degrees from level ground, between which the material applies fully. */
+    float min_slope;
+    float max_slope;
+    /** Degrees over which it fades out beyond the slopes; 0 is a sharp edge. */
+    float slope_blend;
+    float reserved; /**< 0 */
+} vgl_material;
+
+/** A material without a detail texture. */
+#define VGL_MATERIAL_NO_DETAIL 0xFFFFFFFFu
+/** The most materials a backend takes. */
+#define VGL_MATERIAL_COUNT_MAX 8u
+/** The most detail texture layers, and the limits of their size in pixels, a power of two. */
+#define VGL_DETAIL_LAYER_COUNT_MAX 8u
+#define VGL_DETAIL_SIZE_MIN        4u
+#define VGL_DETAIL_SIZE_MAX        2048u
+/** Metres over which a detail texture repeats when the host gives none. */
+#define VGL_DETAIL_PERIOD_DEFAULT 4.0
+
+/**
+ * Materials for a backend's materials_set (vgl_gl_backend_materials_set and the like).
+ * Zero-initialize, set struct_size, then fill in.
+ */
+typedef struct vgl_materials_info
+{
+    uint32_t struct_size;
+    /** Materials, at most VGL_MATERIAL_COUNT_MAX; 0 removes them, and the height colours show. */
+    uint32_t material_count;
+    const vgl_material* materials;
+    VGL_POINTER_PADDING(materials_padding)
+    /** sizeof(vgl_material) as the host knows it, so that the structure can grow. */
+    uint32_t material_size;
+    /** The detail textures: detail_count square layers of detail_size pixels, a power of two
+     * from VGL_DETAIL_SIZE_MIN to VGL_DETAIL_SIZE_MAX, a byte of brightness each, 128 neutral,
+     * rows one after another and layers one after another. Each must tile seamlessly: it is
+     * repeated over the terrain. 0 layers: no detail. */
+    uint32_t detail_size;
+    uint32_t detail_count;
+    uint32_t reserved; /**< 0 */
+    const uint8_t* details;
+    VGL_POINTER_PADDING(details_padding)
+    /** Metres over which the detail repeats up close; 0 selects VGL_DETAIL_PERIOD_DEFAULT. It is
+     * also drawn 8 times larger, blended in, so that its repeats show less from farther away. */
+    double detail_period;
+} vgl_materials_info;
+
 typedef enum vgl_texture_format
 {
     VGL_TEXTURE_FORMAT_RGBA8 = 1, /**< Always supported. */

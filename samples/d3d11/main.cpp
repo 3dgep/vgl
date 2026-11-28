@@ -504,7 +504,10 @@ int settle(vgl::context& ctx,
     return frames;
 }
 
-int run_check(const options& o, const gpu& g, vgl::context& ctx)
+int run_check(const options& o,
+              const gpu& g,
+              vgl::context& ctx,
+              const std::vector<sample::layer_control>& layers)
 {
     constexpr int width = 640;
     constexpr int height = 360;
@@ -562,6 +565,48 @@ int run_check(const options& o, const gpu& g, vgl::context& ctx)
                         o.save, s.depth, (std::string(p.name) + "-atmosphere").c_str()));
             }
             atmosphere_images[c].push_back(std::move(sky));
+        }
+
+        if (c == 0)
+        {
+            // Surface materials, which colour the terrain where no imagery covers it: with the
+            // imagery hidden, the terrain takes their colour. One with a detail layer that the
+            // detail textures lack is refused.
+            sample::check_materials m;
+            sample::check_materials_make(m);
+            vgl_material wrong = m.materials[0];
+            wrong.detail_layer = 1;
+            vgl_materials_info bad = m.info;
+            bad.materials = &wrong;
+            expect(backend->materials_set(&bad) == vgl::result::invalid_argument,
+                   "a material with a detail layer that the textures lack is refused");
+            expect(backend->materials_set(&m.info) == vgl::result::success,
+                   "the materials are set");
+            std::vector<float> opacities;
+            for (const sample::layer_control& l : layers)
+            {
+                float opacity = 1.0f;
+                static_cast<void>(vgl_pack_opacity_get(l.pack, &opacity));
+                opacities.push_back(opacity);
+                static_cast<void>(vgl_pack_opacity_set(l.pack, 0.0f));
+            }
+            scene plain;
+            plain.depth = s.depth;
+            plain.camera = places[1].camera;
+            bool settled = false;
+            static_cast<void>(settle(ctx, *backend, g, host, plain, t, settled));
+            const image pixels = read_image(g, t);
+            sample::check_materials_image(pixels);
+            if (!o.save.empty())
+            {
+                sample::save_image(pixels, sample::image_path(o.save, s.depth, "materials"));
+            }
+            for (std::size_t k = 0; k < layers.size(); ++k)
+            {
+                static_cast<void>(vgl_pack_opacity_set(layers[k].pack, opacities[k]));
+            }
+            expect(backend->materials_set(nullptr) == vgl::result::success,
+                   "the materials are removed");
         }
 
         // The debug views draw and leave the host's state as it was.
@@ -1236,7 +1281,7 @@ int main(int argc, char** argv)
     std::printf("\n");
 
     const int code =
-        o.check ? run_check(o, g, *ctx)
+        o.check ? run_check(o, g, *ctx, sample::layer_controls(sources, packs))
                 : run_interactive(o, g, *ctx, sample::layer_controls(sources, packs), *reader);
 
     // Leave in order: the backend went with its run; then packs and context, the reader and

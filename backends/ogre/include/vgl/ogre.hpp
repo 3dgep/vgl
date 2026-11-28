@@ -130,6 +130,13 @@ public:
     [[nodiscard]] vgl::result
     clouds_set(const std::uint8_t* coverage, std::uint32_t width, std::uint32_t height) noexcept;
 
+    // Sets the surface materials that colour the terrain where no imagery covers it, as
+    // vgl_gl_backend_materials_set does: painted in order by height and slope, with detail
+    // textures up close, copied with their mip levels; null removes them. Fails with
+    // invalid_argument for invalid materials, not_supported for fields of a newer version, and
+    // out_of_memory, keeping those set before.
+    [[nodiscard]] vgl::result materials_set(const vgl_materials_info* info) noexcept;
+
     // Forgets the globe's Ogre objects and the context's render resources, which are uploaded
     // again over the next frames: after Ogre's render system lost its device, and the like, as
     // the C backends' device_reset does.

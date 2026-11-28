@@ -22,8 +22,8 @@
  *
  * State (NFR-08). The backend saves the following state of the device context when it draws,
  * and restores it before returning: the input layout, the primitive topology, vertex buffer 0
- * and the index buffer; the vertex shader and its constant buffers 0 and 1; the pixel shader,
- * its constant buffers 0 and 1, its shader resources 0 to 5 and its samplers 0 and 1; the
+ * and the index buffer; the vertex shader and its constant buffers 0 to 2; the pixel shader,
+ * its constant buffers 0 to 2, its shader resources 0 to 6 and its samplers 0 to 2; the
  * rasterizer state; the depth-stencil state and stencil reference; and the blend state, blend
  * factor and sample mask. It draws with the host's render targets, viewports and scissor
  * rectangles as they are, with the stencil test and blending off.
@@ -208,6 +208,27 @@ VGL_D3D11_API vgl_result vgl_d3d11_backend_clouds_set(vgl_d3d11_backend* backend
                                                       const uint8_t* coverage,
                                                       uint32_t width,
                                                       uint32_t height);
+
+/**
+ * Sets the surface materials that colour the terrain where no imagery covers it, as
+ * vgl_gl_backend_materials_set describes: painted in order by height and slope, with detail
+ * textures up close, copied with their mip levels, and kept for vgl_d3d11_backend_device_reset.
+ *
+ * @param backend  The backend.
+ * @param info     The materials; null, or no materials, removes them.
+ *
+ * @retval VGL_RESULT_SUCCESS           The materials were set.
+ * @retval VGL_RESULT_INVALID_ARGUMENT  backend is null, or info is invalid
+ *                                      (vgl_gl_backend_materials_set).
+ * @retval VGL_RESULT_NOT_SUPPORTED     info has fields from a newer version set.
+ * @retval VGL_RESULT_OUT_OF_MEMORY     The copy could not be allocated; the materials set
+ *                                      before stay.
+ *
+ * @par Thread safety
+ * Render thread.
+ */
+VGL_D3D11_API vgl_result vgl_d3d11_backend_materials_set(vgl_d3d11_backend* backend,
+                                                         const vgl_materials_info* info);
 
 /**
  * Sets the stars the backend draws with VGL_DRAW_FEATURE_STARS, replacing those

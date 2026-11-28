@@ -35,6 +35,7 @@ OUT(vec3 v_up, TEXCOORD1)       // The vertical, in camera space.
 OUT(vec2 v_uv, TEXCOORD2)
 OUT(float v_skirt, TEXCOORD3) // Above 0 on the skirts, with the sea surface.
 OUT(float v_log_depth, TEXCOORD4) // 1 + the camera distance
+OUT(vec3 v_local, TEXCOORD5)      // Relative to the tile's centre, along the ECEF axes.
 MAIN_DECLARATION
 {
     bool sea = u_frame.x > 0.5;
@@ -56,6 +57,7 @@ MAIN_DECLARATION
     v_position = p.xyz;
     v_up = mul(u_world_view, vec4(up, 0.0)).xyz;
     v_uv = uv0;
+    v_local = vertex.xyz;
     gl_Position = mul(u_world_view_proj, vec4(position, 1.0));
     v_log_depth = 1.0 + max(-p.z, 0.0);
 #ifdef VGL_LOGARITHMIC_DEPTH
@@ -93,6 +95,13 @@ SAMPLER2D(u_layer2, 3);
 SAMPLER2D(u_layer3, 4);
 // The clouds' coverage (atmosphere.glsl), round the globe in longitude.
 SAMPLER2D(u_clouds, 5);
+// The surface materials' detail textures (materials.glsl), repeating, sampled with gradients.
+SAMPLER2DARRAY(u_details, 6);
+#ifdef OGRE_HLSL
+#   define VGL_DETAIL(uvw, gx, gy) u_detailsTex.SampleGrad(u_detailsState, uvw, gx, gy).x
+#else
+#   define VGL_DETAIL(uvw, gx, gy) textureGrad(u_details, uvw, gx, gy).x
+#endif
 
 OGRE_UNIFORMS(
     uniform mat4 u_world_view;
@@ -115,6 +124,13 @@ OGRE_UNIFORMS(
     uniform vec4 u_camera;
     uniform vec4 u_sun_planet;
     uniform vec4 u_cloud; // Drawn, the shell's height and the image's texels at the equator in kilometres.
+    // Surface materials (materials.glsl), where no imagery covers the terrain: three vec4s
+    // each; how many and the near detail's period in metres; and the tile's centre along the
+    // ECEF axes and its offset into the detail's repeats (materials.hpp).
+    uniform vec4 u_materials[24];
+    uniform vec4 u_material_info;
+    uniform vec4 u_centre;
+    uniform vec4 u_detail_offset;
 )
 
 vec3 to_planet(vec3 v)
@@ -207,12 +223,62 @@ float wire_lines(float g, float w, float cells)
     return mix(fine, coarse, level - k);
 }
 
+// The detail of a layer at a fragment: three planar projections of the position along the ECEF
+// axes, blended by the normal, with gradients taken outside the materials' loop.
+float detail(float layer, vec3 w, vec2 x, vec2 y, vec2 z, vec4 gx, vec4 gy, vec4 gz)
+{
+    return w.x * VGL_DETAIL(vec3(x, layer), gx.xy, gx.zw) +
+           w.y * VGL_DETAIL(vec3(y, layer), gy.xy, gy.zw) +
+           w.z * VGL_DETAIL(vec3(z, layer), gz.xy, gz.zw);
+}
+
+// The materials painted over a colour, in order, at a height above mean sea level, for a unit
+// normal along the ECEF axes.
+vec3 materials(vec3 below, float height, vec3 normal, vec3 local)
+{
+    float slope = vgl_slope_degrees(normal, normalize(u_centre.xyz + local));
+    vec3 w = vgl_triplanar_weights(normal);
+    vec3 c = (u_detail_offset.xyz + local) / u_material_info.y; // In near periods.
+    vec3 f = c / 8.0;                                           // In far periods.
+    vec4 gnx = vec4(dFdx(c.yz), dFdy(c.yz));
+    vec4 gny = vec4(dFdx(c.xz), dFdy(c.xz));
+    vec4 gnz = vec4(dFdx(c.xy), dFdy(c.xy));
+    vec4 gfx = gnx / 8.0;
+    vec4 gfy = gny / 8.0;
+    vec4 gfz = gnz / 8.0;
+    vec3 color = below;
+    int count = int(u_material_info.x + 0.5);
+    for (int k = 0; k < 8; ++k)
+    {
+        if (k >= count)
+        {
+            break;
+        }
+        vec4 a = u_materials[3 * k];
+        vec4 h = u_materials[3 * k + 1];
+        float weight = vgl_material_weight(h, u_materials[3 * k + 2], height, slope);
+        if (weight > 0.0)
+        {
+            vec3 m = a.rgb;
+            if (h.w >= 0.0 && a.w > 0.0)
+            {
+                float near_detail = detail(h.w, w, c.yz, c.xz, c.xy, gnx, gny, gnz);
+                float far_detail = detail(h.w, w, f.yz, f.xz, f.xy, gfx, gfy, gfz);
+                m = vgl_detail_shade(m, near_detail, far_detail, a.w);
+            }
+            color = mix(color, m, weight);
+        }
+    }
+    return color;
+}
+
 MAIN_PARAMETERS
 IN(vec3 v_position, TEXCOORD0)
 IN(vec3 v_up, TEXCOORD1)
 IN(vec2 v_uv, TEXCOORD2)
 IN(float v_skirt, TEXCOORD3)
 IN(float v_log_depth, TEXCOORD4)
+IN(vec3 v_local, TEXCOORD5)
 #if defined(VGL_LOGARITHMIC_DEPTH) && defined(OGRE_HLSL)
 OUT(float vgl_depth, SV_Depth)
 #endif
@@ -232,6 +298,10 @@ MAIN_DECLARATION
     float diffuse = max(dot(n, l), 0.0);
     vec3 albedo = height_color(height);
     bool imagery = (debug & 8) == 0;
+    if (u_material_info.x > 0.5 && imagery)
+    {
+        albedo = materials(albedo, height, normalize(normal), v_local);
+    }
     if (layers > 0.5 && imagery)
     {
         vec4 t = texture2D(u_layer0, v_uv * u_layer_uv0.xy + u_layer_uv0.zw);

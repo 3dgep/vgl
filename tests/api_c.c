@@ -58,6 +58,10 @@ static void check_types(void)
     CHECK(offsetof(vgl_frame_begin_info, upload_budget) == 24);
     CHECK(sizeof(vgl_depth_convention) == 4);
     CHECK(sizeof(vgl_star) == 32 && offsetof(vgl_star, color) == 16);
+    CHECK(sizeof(vgl_material) == 48 && offsetof(vgl_material, detail_layer) == 28);
+    CHECK(sizeof(vgl_materials_info) == 48);
+    CHECK(offsetof(vgl_materials_info, details) == 32);
+    CHECK(offsetof(vgl_materials_info, detail_period) == 40);
     /* Foundation: the I/O and task interfaces and what they pass. */
     CHECK(sizeof(vgl_io_read) == 24 && offsetof(vgl_io_read, offset) == 8);
     CHECK(sizeof(vgl_io_interface) == 8 + 4 * sizeof(void*));

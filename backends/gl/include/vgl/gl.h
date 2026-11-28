@@ -28,7 +28,8 @@
  * State (NFR-08). The backend saves the following state when it draws, and restores it before
  * returning: the current program, the vertex array binding, the GL_ARRAY_BUFFER,
  * GL_COPY_WRITE_BUFFER and GL_PIXEL_UNPACK_BUFFER bindings, the active texture unit, the 2D
- * texture and sampler bindings of units 0 to 5, the unpack alignment, row length and skips,
+ * texture and sampler bindings of units 0 to 6, the 2D array texture binding of unit 6, the
+ * unpack alignment, row length and skips,
  * GL_DEPTH_TEST, the depth function and write mask, GL_CULL_FACE, the cull face mode, the front
  * face, GL_BLEND, the blend functions and equations, primitive restart (where it exists) and,
  * for the reversed-Z convention, the clip control depth mode. It draws with the
@@ -264,6 +265,33 @@ VGL_GL_API vgl_result vgl_gl_backend_clouds_set(vgl_gl_backend* backend,
                                                 const uint8_t* coverage,
                                                 uint32_t width,
                                                 uint32_t height);
+
+/**
+ * Sets the surface materials (vgl_material in vgl/render.h; design document, section 7.7) that
+ * colour the terrain where no imagery covers it, instead of the height colours, replacing those
+ * set before: painted in order by height above mean sea level and slope, with detail textures
+ * that shade them up close. The materials and the detail textures, with their mip levels, are
+ * copied, and kept to be drawn again after vgl_gl_backend_device_reset. The debug view
+ * VGL_DEBUG_VIEW_HEIGHT_COLORS shows the height colours instead.
+ *
+ * @param backend  The backend.
+ * @param info     The materials; null, or no materials, removes them.
+ *
+ * @retval VGL_RESULT_SUCCESS           The materials were set.
+ * @retval VGL_RESULT_INVALID_ARGUMENT  backend is null, or info is invalid: more than
+ *                                      VGL_MATERIAL_COUNT_MAX materials, a material with a
+ *                                      value that is not a number or a negative blend, a detail
+ *                                      layer beyond the textures, or detail textures beyond
+ *                                      their limits.
+ * @retval VGL_RESULT_NOT_SUPPORTED     info has fields from a newer version set.
+ * @retval VGL_RESULT_OUT_OF_MEMORY     The copy could not be allocated; the materials set
+ *                                      before stay.
+ *
+ * @par Thread safety
+ * Render thread, with the backend's OpenGL context (or one sharing its objects) current.
+ */
+VGL_GL_API vgl_result vgl_gl_backend_materials_set(vgl_gl_backend* backend,
+                                                   const vgl_materials_info* info);
 
 /**
  * Recovers from a lost OpenGL context, for example after an Android app returns from the
