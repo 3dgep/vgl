@@ -8,6 +8,8 @@ The pack format has its own version number, independent of the library version.
 
 ## [Unreleased]
 
+## [1.1.0] - 2026-11-28
+
 ### Added
 
 - The brand assets (`docs/assets/brand`): the logo, wordmark, icon, favicons, share images and

@@ -4,7 +4,7 @@
 cmake_minimum_required(VERSION 3.24)
 
 project(vgl
-    VERSION 1.0.0
+    VERSION 1.1.0
     DESCRIPTION "Lightweight library for rendering a virtual globe"
     HOMEPAGE_URL "https://github.com/3dgep/vgl"
     LANGUAGES C CXX)
