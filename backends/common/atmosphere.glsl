@@ -5,7 +5,7 @@
 // air (Rayleigh) and haze (Mie), and absorption by ozone, integrated along the view ray, with
 // the sunlight's own path through the atmosphere to each point along it. It is written in the
 // part of GLSL that HLSL shares once vec2, vec3, vec4 and mix are defined as float2, float3,
-// float4 and lerp, and VGL_CONST as static const: the OpenGL backend includes it as it is, the
+// float4 and lerp, VGL_CONST as static const and VGL_STATIC as static: the OpenGL backend includes it as it is, the
 // Direct3D 11 backend's HLSL and the Ogre backend's unified shaders with those definitions.
 //
 // Distances are in kilometres, in a frame along the ECEF axes in which the ellipsoid is a sphere
@@ -15,14 +15,29 @@
 #ifndef VGL_CONST
 #define VGL_CONST const
 #endif
+// A global the shader writes: static in HLSL.
+#ifndef VGL_STATIC
+#define VGL_STATIC
+#endif
 // GLSL's two-argument atan, which HLSL calls atan2.
 #ifndef VGL_ATAN2
 #define VGL_ATAN2(y, x) atan(y, x)
 #endif
 
-VGL_CONST float vgl_ground_radius = 6378.137;
+// The planet's radius and the atmosphere's top, in kilometres, which each shader sets first with
+// vgl_planet_set.
+VGL_STATIC float vgl_ground_radius;
 VGL_CONST float vgl_atmosphere_height = 100.0;
-VGL_CONST float vgl_top_radius = 6478.137;
+VGL_STATIC float vgl_top_radius;
+
+// Sets the planet from the camera's place in the atmosphere's frame and its height above the
+// ground, whose difference is the planet's radius, the context's semi-major axis
+// (atmosphere_view.hpp): in float, to within a few metres, which the atmosphere cannot show.
+void vgl_planet_set(vec3 camera_km, float camera_height)
+{
+    vgl_ground_radius = length(camera_km) - camera_height;
+    vgl_top_radius = vgl_ground_radius + vgl_atmosphere_height;
+}
 
 // Scattering and absorption per kilometre at the ground, and the heights over which they fall
 // off, as in Bruneton's and Hillaire's models of the Earth's atmosphere.

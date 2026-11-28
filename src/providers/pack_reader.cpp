@@ -122,6 +122,16 @@ vgl_result parse_layer(std::span<const std::byte> data, layer_description& out) 
     out.type = static_cast<layer_type>(type);
 
     const bool heights = has_heights(out.type);
+    if (data.size() >= layer_section_size_1_1)
+    {
+        out.min_height = r.f64();
+        out.max_height = r.f64();
+    }
+    else if (heights)
+    {
+        out.min_height = earth_min_height;
+        out.max_height = earth_max_height;
+    }
     const double flattening = out.inverse_flattening == 0.0 ? 0.0 : 1.0 / out.inverse_flattening;
     const bool valid =
         out.tiling_scheme == tiling_scheme_geographic &&
@@ -130,7 +140,9 @@ vgl_result parse_layer(std::span<const std::byte> data, layer_description& out) 
         (heights ? out.border == 0 : out.border <= 1) &&
         out.height_reference == (heights ? height_reference_ellipsoid : height_reference_none) &&
         ellipsoid::is_valid(out.semi_major_axis, flattening) && std::isfinite(out.west) &&
-        std::isfinite(out.south) && std::isfinite(out.east) && std::isfinite(out.north);
+        std::isfinite(out.south) && std::isfinite(out.east) && std::isfinite(out.north) &&
+        std::isfinite(out.min_height) && std::isfinite(out.max_height) &&
+        out.min_height <= out.max_height;
     return valid ? VGL_RESULT_SUCCESS : VGL_RESULT_CORRUPT_DATA;
 }
 

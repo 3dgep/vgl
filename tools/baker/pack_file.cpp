@@ -247,6 +247,8 @@ geoid_model::geoid_model(const std::filesystem::path& pack_directory)
     }
     level_ = layer.max_level;
     size_ = layer.tile_size;
+    semi_major_axis_ = layer.semi_major_axis;
+    inverse_flattening_ = layer.inverse_flattening;
     tiles_.resize(static_cast<std::size_t>(vgl::internal::tile_columns(level_)) *
                   vgl::internal::tile_rows(level_));
     std::size_t found = 0;

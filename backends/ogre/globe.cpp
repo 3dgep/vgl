@@ -232,6 +232,7 @@ Ogre::HighLevelGpuProgramPtr compile_program(
         text.replace(at,
                      marker.size(),
                      std::string("#define VGL_CONST STATIC const\n"
+                                 "#define VGL_STATIC STATIC\n"
                                  "#ifdef OGRE_HLSL\n"
                                  "#define VGL_ATAN2(y, x) atan2(y, x)\n"
                                  "#endif\n") +
@@ -941,12 +942,15 @@ void fill_renderables(state& s, const vgl_frame* frame, const vgl_dmat4* view)
     const bool atmosphere =
         vgl::backends::has(g.features, VGL_DRAW_FEATURE_ATMOSPHERE) && view != nullptr;
     vgl_dvec3 sun = g.sun_direction;
+    vgl_ellipsoid planet{};
+    static_cast<void>(vgl_context_ellipsoid_get(s.context, &planet));
     std::array<Ogre::Vector4, 3> to_planet{};
     Ogre::Vector4 camera(0.0f, 0.0f, 0.0f, 0.0f);
     Ogre::Vector4 sun_planet(0.0f, 0.0f, 0.0f, 0.0f);
     if (atmosphere)
     {
-        const vgl::backends::atmosphere_view air = vgl::backends::atmosphere_for(*view, sun);
+        const vgl::backends::atmosphere_view air =
+            vgl::backends::atmosphere_for(*view, sun, planet);
         sun = vgl::backends::atmosphere_sun(*view, sun);
         for (std::size_t i = 0; i < 3; ++i)
         {
@@ -991,11 +995,11 @@ void fill_renderables(state& s, const vgl_frame* frame, const vgl_dmat4* view)
     {
         const double height =
             g.cloud_height > 0.0 ? g.cloud_height : vgl::backends::default_cloud_height;
-        cloud = Ogre::Vector4(
-            1.0f,
-            static_cast<float>(height * 1e-3),
-            static_cast<float>(vgl::backends::cloud_texel_km(s.cloud_levels.width[0])),
-            0.0f);
+        cloud = Ogre::Vector4(1.0f,
+                              static_cast<float>(height * 1e-3),
+                              static_cast<float>(vgl::backends::cloud_texel_km(
+                                  s.cloud_levels.width[0], planet.semi_major_axis)),
+                              0.0f);
     }
     s.sky.setCustomParameter(custom_cloud, cloud);
     Ogre::TextureUnitState* sky_clouds =

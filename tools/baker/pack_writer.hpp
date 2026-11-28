@@ -128,6 +128,9 @@ struct manifest_contents
     std::vector<pack::shard_entry> shards; // Any order; sorted when written.
     std::vector<std::pair<std::string, std::string>> metadata;
 
+    // Writes a manifest of format version 1.0, without the height range. Used by tests.
+    bool version_1_0 = false;
+
     // Additional sections, written as given. Used by tests for unknown section types.
     std::vector<std::pair<std::uint32_t, std::vector<std::byte>>> extra_sections;
 };

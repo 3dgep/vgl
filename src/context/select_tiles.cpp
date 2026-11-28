@@ -66,16 +66,16 @@ struct source
     tile_id id;
     vgl_pack* pack = nullptr; // Null for the bare ellipsoid.
     tile_state* tile = nullptr;
-    double min_height = lowest_surface_height;
-    double max_height = highest_surface_height;
+    double min_height = 0.0;
+    double max_height = 0.0;
 };
 
 class traversal
 {
 public:
     explicit traversal(vgl_context& ctx) noexcept
-        : ctx_(ctx),
-          occluder_(make_horizon_occluder(ctx.shape, lowest_surface_height, ctx.view.eye))
+        : ctx_(ctx), range_(terrain_height_range(ctx)),
+          occluder_(make_horizon_occluder(ctx.shape, range_.min, ctx.view.eye))
     {
     }
 
@@ -99,7 +99,11 @@ public:
         }
         for (std::uint32_t x = 0; x < tile_columns(0); ++x)
         {
-            visit({0, x, 0}, source{});
+            // Root tiles not loaded yet hold any height the terrain may have.
+            source root;
+            root.min_height = range_.min;
+            root.max_height = range_.max;
+            visit({0, x, 0}, root);
         }
     }
 
@@ -167,14 +171,16 @@ private:
     {
         const std::uint64_t key = tile_key(t) | (is_probe ? probe_key_bit : 0);
         cached_box* c = ctx_.boxes.find(key);
-        if (c == nullptr || c->min_height != min_height || c->max_height != max_height)
+        if (c == nullptr || c->min_height != min_height || c->max_height != max_height ||
+            c->lowest_height != range_.min)
         {
             cached_box fresh;
             fresh.box = tile_bounding_box(ctx_.shape, t, min_height, max_height);
             fresh.has_horizon_point = horizon_point(
-                ctx_.shape, lowest_surface_height, tile_region(t), max_height, fresh.horizon_point);
+                ctx_.shape, range_.min, tile_region(t), max_height, fresh.horizon_point);
             fresh.min_height = min_height;
             fresh.max_height = max_height;
+            fresh.lowest_height = range_.min;
             fresh.last_used = ctx_.frame;
             cached_box* stored = c != nullptr ? c : ctx_.boxes.insert(key, fresh);
             if (stored == nullptr)
@@ -314,6 +320,7 @@ private:
 
     // The traversal lives for one update, inside it.
     vgl_context& ctx_; // NOLINT(cppcoreguidelines-avoid-const-or-ref-data-members)
+    height_range range_;
     horizon_occluder occluder_;
     vector<load_request> local_{ctx_.memory}; // Requests of the tile being visited.
     u64_map<std::uint8_t> drawn_below_{ctx_.memory};

@@ -57,8 +57,21 @@ struct shard_record
     std::uint32_t digest = 0;
     std::uint64_t file_size = 0;
     std::uint64_t tile_count = 0;
-    tile_stats root; // Stats of the shard's root tile, for the base shard.
+    tile_stats root;  // Stats of the shard's root tile, for the base shard.
+    tile_stats range; // Lowest and highest heights of all the shard's tiles.
 };
+
+// Widens a range of heights to take in another.
+void merge(tile_stats& range, const tile_stats& s) noexcept
+{
+    if (!s.exists)
+    {
+        return;
+    }
+    range.min = range.exists ? std::min(range.min, s.min) : s.min;
+    range.max = range.exists ? std::max(range.max, s.max) : s.max;
+    range.exists = true;
+}
 
 bool intersects(const degree_region& a, const degree_region& b) noexcept
 {
@@ -101,7 +114,8 @@ std::string record_text(const shard_record& r)
     std::ostringstream os;
     os.precision(17);
     os << (r.empty ? 1 : 0) << ' ' << r.digest << ' ' << r.file_size << ' ' << r.tile_count << ' '
-       << (r.root.exists ? 1 : 0) << ' ' << r.root.min << ' ' << r.root.max << '\n';
+       << (r.root.exists ? 1 : 0) << ' ' << r.root.min << ' ' << r.root.max << ' '
+       << (r.range.exists ? 1 : 0) << ' ' << r.range.min << ' ' << r.range.max << '\n';
     return os.str();
 }
 
@@ -110,13 +124,16 @@ bool parse_record(const std::filesystem::path& path, shard_record& r)
     std::ifstream in(path);
     int empty = 0;
     int exists = 0;
+    int has_range = 0;
+    // A record without the range, from an older baker, is baked again.
     if (!(in >> empty >> r.digest >> r.file_size >> r.tile_count >> exists >> r.root.min >>
-          r.root.max))
+          r.root.max >> has_range >> r.range.min >> r.range.max))
     {
         return false;
     }
     r.empty = empty != 0;
     r.root.exists = exists != 0;
+    r.range.exists = has_range != 0;
     return true;
 }
 
@@ -131,7 +148,7 @@ public:
     {
         for (const source_config& s : config_.sources)
         {
-            sources_.emplace_back(s);
+            sources_.emplace_back(s, config_.semi_major_axis, config_.inverse_flattening);
         }
         if (imagery())
         {
@@ -153,6 +170,12 @@ public:
         if (!config_.geoid.empty())
         {
             geoid_ = std::make_unique<geoid_model>(config_.geoid);
+            if (geoid_->semi_major_axis() != config_.semi_major_axis ||
+                geoid_->inverse_flattening() != config_.inverse_flattening)
+            {
+                throw std::runtime_error("the geoid pack " + config_.geoid.string() +
+                                         " is on another ellipsoid than the bake");
+            }
         }
     }
 
@@ -801,7 +824,8 @@ private:
                             const tile_id& t,
                             std::uint32_t stop_level,
                             std::map<std::uint64_t, std::vector<std::byte>>& tiles,
-                            std::vector<double>& heights)
+                            std::vector<double>& heights,
+                            tile_stats& range)
     {
         if (t.level > max_level_ || !relevant(t))
         {
@@ -820,7 +844,7 @@ private:
                 }
                 else
                 {
-                    children[c] = bake_subtree(smp, child, stop_level, tiles, heights);
+                    children[c] = bake_subtree(smp, child, stop_level, tiles, heights, range);
                 }
             }
         }
@@ -848,6 +872,7 @@ private:
                 return {};
             }
             stats = encode_tile(t, heights, children, bytes);
+            merge(range, stats);
         }
         tiles.emplace(tile_key(t), std::move(bytes));
         return stats;
@@ -857,10 +882,12 @@ private:
                               const tile_id& root,
                               bool base,
                               const tile_stats& root_stats,
+                              const tile_stats& range,
                               const std::string& record_name)
     {
         shard_record r;
         r.root = root_stats;
+        r.range = range;
         if (!tiles.empty())
         {
             shard_writer writer(config_.layer,
@@ -905,9 +932,10 @@ private:
         const auto start = std::chrono::steady_clock::now();
         std::map<std::uint64_t, std::vector<std::byte>> tiles;
         std::vector<double> heights;
+        tile_stats range;
         const tile_stats stats =
-            bake_subtree(smp, root, vgl::internal::max_tile_level + 1, tiles, heights);
-        r = finish_shard(tiles, root, false, stats, name);
+            bake_subtree(smp, root, vgl::internal::max_tile_level + 1, tiles, heights, range);
+        r = finish_shard(tiles, root, false, stats, range, name);
         if (options_.verbose)
         {
             std::fprintf(
@@ -932,16 +960,17 @@ private:
         }
         std::map<std::uint64_t, std::vector<std::byte>> tiles;
         std::vector<double> heights;
+        tile_stats range;
         const std::uint32_t level = config_.min_level;
         for (std::uint32_t y = 0; y < tile_rows(level); ++y)
         {
             for (std::uint32_t x = 0; x < tile_columns(level); ++x)
             {
                 static_cast<void>(
-                    bake_subtree(smp, {level, x, y}, config_.shard_level, tiles, heights));
+                    bake_subtree(smp, {level, x, y}, config_.shard_level, tiles, heights, range));
             }
         }
-        return finish_shard(tiles, {level, 0, 0}, true, {}, "base");
+        return finish_shard(tiles, {level, 0, 0}, true, {}, range, "base");
     }
 
     void write_manifest(const std::vector<tile_id>& roots, const shard_record& base)
@@ -954,12 +983,19 @@ private:
         m.layer.shard_level = static_cast<std::uint8_t>(config_.shard_level);
         m.layer.border = static_cast<std::uint8_t>(config_.border);
         m.layer.height_reference = imagery() ? 0 : pack::height_reference_ellipsoid;
-        m.layer.semi_major_axis = 6378137.0;
-        m.layer.inverse_flattening = 298.257223563;
+        m.layer.semi_major_axis = config_.semi_major_axis;
+        m.layer.inverse_flattening = config_.inverse_flattening;
         m.layer.west = region_.west;
         m.layer.south = region_.south;
         m.layer.east = region_.east;
         m.layer.north = region_.north;
+        tile_stats range = base.range;
+        for (const shard_record& r : records_)
+        {
+            merge(range, r.range);
+        }
+        m.layer.min_height = range.min; // Zero for a pack without tiles.
+        m.layer.max_height = range.max;
         if (!imagery())
         {
             m.height_steps.assign(config_.height_steps.begin(),

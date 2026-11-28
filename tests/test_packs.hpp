@@ -22,6 +22,7 @@
 #include <atomic>
 #include <cmath>
 #include <cstdint>
+#include <limits>
 #include <map>
 #include <string>
 #include <utility>
@@ -45,6 +46,8 @@ struct test_pack
     std::map<std::uint64_t, std::vector<std::int16_t>> samples; // By tile key.
     std::map<std::uint64_t, double> offsets;
     std::vector<double> steps;
+    double min_height = 0.0; // The range the manifest declares.
+    double max_height = 0.0;
 };
 
 inline std::vector<std::int16_t> terrain(std::uint32_t size, std::uint64_t seed)
@@ -87,6 +90,9 @@ inline test_pack make_pack(layer_type type = layer_type::elevation,
     m.metadata = {
         {"name", "Test pack"}, {"attribution", credit + " A"}, {"attribution", credit + " B"}};
     p.steps = m.height_steps;
+    // The pack's height range, as the baker records it (pack format, section 4.3).
+    m.layer.min_height = std::numeric_limits<double>::infinity();
+    m.layer.max_height = -std::numeric_limits<double>::infinity();
 
     const auto encode = [&](const tile_id& t, std::uint8_t child_mask) {
         bake::height_tile h;
@@ -106,6 +112,14 @@ inline test_pack make_pack(layer_type type = layer_type::elevation,
                 std::fill_n(h.q.begin(), pack_tile_size, elevation_nodata);
             }
             h.offset = (100.0 + offset_shift) * h.scale;
+        }
+        for (const std::int16_t q : h.q)
+        {
+            if (q != elevation_nodata)
+            {
+                m.layer.min_height = std::min(m.layer.min_height, h.offset + h.scale * q);
+                m.layer.max_height = std::max(m.layer.max_height, h.offset + h.scale * q);
+            }
         }
         h.child_mask = child_mask;
         h.child_min = {-1.0f, -2.0f, -3.0f, -4.0f};
@@ -158,6 +172,8 @@ inline test_pack make_pack(layer_type type = layer_type::elevation,
         static_cast<void>(shard_path(root_x, 1, out.digest, path));
         p.files[path.data()] = out.bytes;
     }
+    p.min_height = m.layer.min_height;
+    p.max_height = m.layer.max_height;
     p.files[std::string(manifest_file_name)] = bake::write_manifest(m, zstd_level);
     return p;
 }

@@ -13,6 +13,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <limits>
 #include <map>
 #include <random>
 #include <string>
@@ -575,6 +576,47 @@ TEST_CASE(versioning_rules)
     CHECK_EQ(parse_contents(c), VGL_RESULT_VERSION_MISMATCH);
     c.extra_sections = {{section_metadata, {}}};
     CHECK_EQ(parse_contents(c), VGL_RESULT_CORRUPT_DATA); // Duplicate section.
+}
+
+TEST_CASE(height_range_in_the_layer_section)
+{
+    const allocator a;
+    zstd_decompressor z(a);
+    manifest m;
+
+    // Packs with heights declare their range, in format 1.1.
+    bake::manifest_contents c = minimal_contents();
+    c.layer.min_height = -10.5;
+    c.layer.max_height = 21250.0;
+    REQUIRE(manifest::parse(bake::write_manifest(c, zstd_level), a, z, m) == VGL_RESULT_SUCCESS);
+    CHECK_EQ(m.minor_version(), 1);
+    CHECK_EQ(m.layer().min_height, -10.5);
+    CHECK_EQ(m.layer().max_height, 21250.0);
+
+    // A pack of format 1.0 has the Earth's range.
+    c.version_1_0 = true;
+    REQUIRE(manifest::parse(bake::write_manifest(c, zstd_level), a, z, m) == VGL_RESULT_SUCCESS);
+    CHECK_EQ(m.minor_version(), 0);
+    CHECK_EQ(m.layer().min_height, earth_min_height);
+    CHECK_EQ(m.layer().max_height, earth_max_height);
+
+    // The range must be ordered and finite.
+    c.version_1_0 = false;
+    c.layer.min_height = 30000.0;
+    CHECK_EQ(parse_contents(c), VGL_RESULT_CORRUPT_DATA);
+    c.layer.min_height = -std::numeric_limits<double>::infinity();
+    CHECK_EQ(parse_contents(c), VGL_RESULT_CORRUPT_DATA);
+
+    // Imagery packs have none, and stay format 1.0.
+    c = minimal_contents();
+    c.layer.type = layer_type::imagery;
+    c.layer.tile_size = 256;
+    c.layer.height_reference = height_reference_none;
+    c.height_steps.clear();
+    REQUIRE(manifest::parse(bake::write_manifest(c, zstd_level), a, z, m) == VGL_RESULT_SUCCESS);
+    CHECK_EQ(m.minor_version(), 0);
+    CHECK_EQ(m.layer().min_height, 0.0);
+    CHECK_EQ(m.layer().max_height, 0.0);
 }
 
 TEST_CASE(manifest_validation_rules)

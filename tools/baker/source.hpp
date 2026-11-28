@@ -33,6 +33,9 @@ struct source_file
     double pixel_width = 0.0;  // In degrees.
     double pixel_height = 0.0; // In degrees.
     double pixel_size = 0.0;   // The finer of the two.
+    // The file's coordinate system, which its samples are warped in, when it is not WGS84;
+    // empty for WGS84, which takes EPSG:4326.
+    std::string wkt;
     // Pixel sizes of the overviews, finest first, in degrees.
     std::vector<double> overview_pixel_width;
     std::vector<double> overview_pixel_height;
@@ -45,7 +48,9 @@ public:
     // Opens every file once to read its footprint, and checks that it is in geographic
     // WGS84 coordinates, and that every file has the same number of bands. Throws
     // std::runtime_error otherwise.
-    explicit source(source_config config);
+    // The files must use geographic coordinates on the ellipsoid of the given semi-major axis
+    // and inverse flattening (0 for a sphere).
+    source(source_config config, double semi_major_axis, double inverse_flattening);
 
     [[nodiscard]] const source_config& config() const noexcept { return config_; }
     [[nodiscard]] double finest_pixel_size() const noexcept { return finest_pixel_size_; }

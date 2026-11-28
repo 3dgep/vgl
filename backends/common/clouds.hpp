@@ -27,10 +27,11 @@ inline constexpr std::uint32_t max_cloud_height = VGL_CLOUD_IMAGE_HEIGHT_MAX;
 // The cloud shell's height when the host gives none, in metres.
 inline constexpr double default_cloud_height = VGL_CLOUD_HEIGHT_DEFAULT;
 
-// The width of a cloud image's pixels at the equator, in kilometres, on the WGS84 ellipsoid.
-[[nodiscard]] inline double cloud_texel_km(std::uint32_t width)
+// The width of a cloud image's pixels at the equator, in kilometres, on an ellipsoid of the
+// given semi-major axis in metres.
+[[nodiscard]] inline double cloud_texel_km(std::uint32_t width, double semi_major_axis)
 {
-    return 2.0 * std::numbers::pi * 6378.137 / width;
+    return 2.0 * std::numbers::pi * semi_major_axis * 1e-3 / width;
 }
 
 // The mip chain of a cloud image: each level's size and its place in one buffer.

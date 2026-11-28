@@ -92,6 +92,16 @@ void write_raster(const fs::path& path,
     write_raster_cells(path, west, north, pixel, pixel, width, height, value);
 }
 
+// Gives a raster another coordinate system, in well-known text.
+void set_spatial_ref(const fs::path& path, const char* wkt)
+{
+    GDALDatasetH ds = GDALOpen(path.string().c_str(), GA_Update);
+    OGRSpatialReferenceH srs = OSRNewSpatialReference(wkt);
+    GDALSetSpatialRef(ds, srs);
+    OSRDestroySpatialReference(srs);
+    GDALClose(ds);
+}
+
 void write_text(const fs::path& path, const std::string& text)
 {
     std::ofstream out(path);
@@ -197,10 +207,64 @@ TEST_CASE(baked_pack_passes_validation)
     const validation_report r = validate(f.dir / "terrain", report);
     CHECK(r.ok());
     CHECK(r.tiles > 500);
+    // The pack declares the range of its heights (format 1.1), which validation checked.
+    const pack_file p(f.dir / "terrain");
+    CHECK_EQ(p.manifest().minor_version(), 1);
+    CHECK(p.manifest().layer().min_height < p.manifest().layer().max_height);
+    CHECK_EQ(r.range_violations, 0u);
     if (!r.ok())
     {
         std::fputs(report.str().c_str(), stderr);
     }
+}
+
+TEST_CASE(packs_of_other_planets_take_their_ellipsoid)
+{
+    const fixture f;
+    // The synthetic terrain on Mars: a sphere of 3,396,190 m, with heights above it.
+    write_raster(f.dir / "mars.tif", 10.4, 61.1, 0.001, 700, 700, surface);
+    set_spatial_ref(f.dir / "mars.tif",
+                    R"(GEOGCS["Mars 2000",DATUM["D_Mars_2000",SPHEROID["Mars_2000_IAU_IAG",)"
+                    R"(3396190,0]],PRIMEM["Reference_Meridian",0],)"
+                    R"(UNIT["degree",0.0174532925199433]])");
+    const auto config = [&](const std::string& name, const std::string& files) {
+        write_text(f.dir / (name + ".json"), R"({
+            "output": ")" + name + R"(", "tile_size": 17, "min_level": 8, "max_level": 13,
+            "shard_level": 10, "region": [10.5, 60.5, 11.0, 61.0],
+            "ellipsoid": {"semi_major_axis": 3396190, "inverse_flattening": 0},
+            "sources": [{"files": ")" + files + R"("}]
+        })");
+        return load_bake_config(f.dir / (name + ".json"));
+    };
+    bake(config("mars", "mars.tif"), {});
+
+    const pack_file p(f.dir / "mars");
+    CHECK_EQ(p.manifest().layer().semi_major_axis, 3396190.0);
+    CHECK_EQ(p.manifest().layer().inverse_flattening, 0.0);
+    height_query q(p);
+    double worst = 0.0;
+    for (const double la : {60.6, 60.75, 60.93})
+    {
+        for (const double lo : {10.55, 10.8, 10.97})
+        {
+            worst = std::max(worst, std::fabs(q.height(la, lo).height - surface(la, lo)));
+        }
+    }
+    CHECK(worst < 0.1);
+    std::ostringstream report;
+    CHECK(validate(f.dir / "mars", report).ok());
+
+    // A WGS84 source does not go into a Mars pack.
+    bool refused = false;
+    try
+    {
+        bake(config("mixed", "terrain.tif"), {});
+    }
+    catch (const std::runtime_error&)
+    {
+        refused = true;
+    }
+    CHECK(refused);
 }
 
 TEST_CASE(bakes_are_deterministic_and_resumable)

@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | **Status** | Draft 0.1 |
-| **Format version** | 1.0 |
+| **Format version** | 1.1 |
 | **Date** | 13 October 2026 |
 | **Author** | Jeremiah van Oosten |
 | **Scope** | Tiling scheme, file layout and tile encodings of baked tile packs. |
@@ -131,7 +131,7 @@ The manifest is the file `pack.vglm` in the pack directory. It is a header follo
 |---|---|---|---|
 | 0 | `u8[4]` | `magic` | `VGLM` (`56 47 4C 4D`) |
 | 4 | `u16` | `major_version` | 1 |
-| 6 | `u16` | `minor_version` | 0 |
+| 6 | `u16` | `minor_version` | 1 for elevation and geoid packs, which use the height range of version 1.1; 0 for imagery packs (section 7) |
 | 8 | `u32` | `section_count` | Number of entries in the section table |
 | 12 | `u32` | `flags` | Reserved |
 | 16 | `u64` | `file_size` | Size of the manifest file in bytes |
@@ -182,8 +182,12 @@ A reader must reject a manifest with an unknown required section type (bit 31 cl
 | 40 | `f64` | `south` | |
 | 48 | `f64` | `east` | |
 | 56 | `f64` | `north` | |
+| 64 | `f64` | `min_height` | Version 1.1, elevation and geoid packs: the lowest decoded height of any tile in the pack, in metres above the ellipsoid |
+| 72 | `f64` | `max_height` | Version 1.1, elevation and geoid packs: the highest |
 
-The section is 64 bytes in version 1.0, and must not be shorter. Later minor versions may append fields: a reader must accept a longer section, and use defaults for appended fields that a shorter section from an older minor version lacks.
+The section is 64 bytes in version 1.0, and must not be shorter; version 1.1 appends the height range, 80 bytes, which imagery packs leave out. Later minor versions may append fields: a reader must accept a longer section, and use defaults for appended fields that a shorter section from an older minor version lacks.
+
+**Height range.** `min_height` and `max_height` bound every decoded, non-nodata height in the pack, with `min_height` ≤ `max_height`, both finite. The runtime bounds tiles that it has not loaded by them, for culling and picking (design document, section 7.7), so that terrain beyond the Earth's heights, such as on Mars, is not culled. An elevation or geoid pack whose `LAYER` section is 64 bytes, from version 1.0, takes the Earth's range by default: −11,500 m to 9,000 m, which every pack of that version lies within, since only WGS84 bakes wrote them.
 
 All heights in a pack are ellipsoidal heights (design document, section 8.3). The baker converts source datums; the `source` metadata entries record what they were.
 
@@ -256,7 +260,7 @@ A shard is a header, a directory and the tile data, in that order.
 |---|---|---|---|
 | 0 | `u8[4]` | `magic` | `VGLS` (`56 47 4C 53`) |
 | 4 | `u16` | `major_version` | 1 |
-| 6 | `u16` | `minor_version` | 0 |
+| 6 | `u16` | `minor_version` | 0: version 1.1 changes nothing in shards (section 7) |
 | 8 | `u8` | `layer_type` | Must equal the manifest's `layer_type` |
 | 9 | `u8` | `root_level` | *S* for a level-*S* shard; `min_level` for the base shard |
 | 10 | `u8` | `flags` | Bit 0: this is the base shard. Other bits reserved. |
@@ -386,7 +390,12 @@ height above mean sea level = ellipsoidal height - N
 
 ## 7. Versioning
 
-The format version is independent of the library version (design document, section 13.3). Manifests and shards carry it separately, and in version 1.0 they must agree.
+The format version is independent of the library version (design document, section 13.3). Manifests and shards carry it separately, and each file carries the lowest minor version that defines what it uses, so a manifest's minor version may be higher than its shards'.
+
+| Version | Changes |
+|---|---|
+| 1.0 | The first version |
+| 1.1 | The height range of elevation and geoid packs, appended to the `LAYER` section (section 4.3) |
 
 - A **major** version change may change anything. A reader must reject a file with an unknown major version.
 - A **minor** version change keeps files readable by older readers of the same major version, except where they meet something they cannot interpret. A minor version may:
@@ -407,7 +416,7 @@ A reader must check the following, and must report a failure of any check as `VG
 - The magic, a known major version (otherwise `VGL_RESULT_VERSION_MISMATCH`), `header_crc`, `table_crc`, and that `file_size` matches the file.
 - Each section lies within the file, sections do not overlap, each section's `crc` matches, and compressed sections decompress to exactly `size` bytes.
 - All required sections for the layer type are present, and no unknown required section is present (otherwise `VGL_RESULT_VERSION_MISMATCH`).
-- `LAYER` values are within the ranges of section 4.3, with `min_level` ≤ `max_level`, and `HEIGHT_STEPS` has one power-of-two step per level.
+- `LAYER` values are within the ranges of section 4.3, with `min_level` ≤ `max_level` and, where present, a finite height range with `min_height` ≤ `max_height`, and `HEIGHT_STEPS` has one power-of-two step per level.
 - Shard index entries are strictly ascending, and their coordinates are valid at `shard_level`.
 
 **Shards**

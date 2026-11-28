@@ -14,6 +14,7 @@
 #include <limits>
 #include <map>
 #include <ogr_srs_api.h>
+#include <sstream>
 #include <stdexcept>
 #include <utility>
 
@@ -36,8 +37,9 @@ bool intersects(const degree_region& a, const degree_region& b) noexcept
     return a.west < b.east && b.west < a.east && a.south < b.north && b.south < a.north;
 }
 
-// Checks that a dataset uses geographic coordinates on the WGS84 ellipsoid.
-bool is_geographic_wgs84(GDALDatasetH dataset)
+// Checks that a dataset uses geographic coordinates on an ellipsoid, with the prime meridian
+// at 0.
+bool is_geographic_on(GDALDatasetH dataset, double semi_major_axis, double inverse_flattening)
 {
     OGRSpatialReferenceH srs = GDALGetSpatialRef(dataset);
     if (srs == nullptr || OSRIsGeographic(srs) == 0)
@@ -46,9 +48,23 @@ bool is_geographic_wgs84(GDALDatasetH dataset)
     }
     OGRErr err = OGRERR_NONE;
     const double a = OSRGetSemiMajor(srs, &err);
+    if (err != OGRERR_NONE)
+    {
+        return false;
+    }
     const double inv_f = OSRGetInvFlattening(srs, &err);
-    return err == OGRERR_NONE && std::fabs(a - 6378137.0) < 1e-3 &&
-           std::fabs(inv_f - 298.257223563) < 1e-6;
+    return err == OGRERR_NONE && std::fabs(a - semi_major_axis) < 1e-3 &&
+           std::fabs(inv_f - inverse_flattening) < 1e-6 && OSRGetPrimeMeridian(srs, nullptr) == 0.0;
+}
+
+// The well-known text of a dataset's coordinate system.
+std::string wkt_of(GDALDatasetH dataset)
+{
+    char* wkt = nullptr;
+    OSRExportToWkt(GDALGetSpatialRef(dataset), &wkt);
+    std::string text = wkt != nullptr ? wkt : "";
+    CPLFree(wkt);
+    return text;
 }
 
 } // namespace
@@ -63,8 +79,10 @@ void initialize_gdal(std::size_t cache_megabytes)
     CPLSetErrorHandler(CPLQuietErrorHandler);
 }
 
-source::source(source_config config) : config_(std::move(config))
+source::source(source_config config, double semi_major_axis, double inverse_flattening)
+    : config_(std::move(config))
 {
+    const bool wgs84 = semi_major_axis == 6378137.0 && inverse_flattening == 298.257223563;
     for (const std::filesystem::path& path : config_.files)
     {
         GDALDatasetH dataset = GDALOpenEx(
@@ -76,7 +94,8 @@ source::source(source_config config) : config_(std::move(config))
         }
         std::array<double, 6> gt = {};
         const bool georeferenced = GDALGetGeoTransform(dataset, gt.data()) == CE_None;
-        const bool geographic = is_geographic_wgs84(dataset);
+        const bool geographic = is_geographic_on(dataset, semi_major_axis, inverse_flattening);
+        const std::string wkt = wgs84 || !geographic ? std::string() : wkt_of(dataset);
         const int bands = GDALGetRasterCount(dataset);
         for (int b = 1; b <= bands; ++b)
         {
@@ -104,10 +123,21 @@ source::source(source_config config) : config_(std::move(config))
         }
         if (!geographic)
         {
-            throw std::runtime_error(
-                "source \"" + config_.name + "\": " + path.string() +
-                " must use geographic coordinates on WGS84 (such as EPSG:4326); "
-                "reproject it with gdalwarp first");
+            std::ostringstream os;
+            os.precision(12);
+            os << "source \"" << config_.name << "\": " << path.string()
+               << " must use geographic coordinates on the pack's ellipsoid";
+            if (wgs84)
+            {
+                os << ", WGS84 (such as EPSG:4326)";
+            }
+            else
+            {
+                os << " (semi-major axis " << semi_major_axis << " m, inverse flattening "
+                   << inverse_flattening << ")";
+            }
+            os << ", with the prime meridian at 0; reproject it with gdalwarp first";
+            throw std::runtime_error(os.str());
         }
         if (bands < 1)
         {
@@ -123,6 +153,7 @@ source::source(source_config config) : config_(std::move(config))
         bands_ = bands;
         source_file f;
         f.path = path;
+        f.wkt = wkt;
         f.bounds = {gt[0], gt[3] + gt[5] * height, gt[0] + gt[1] * width, gt[3]};
         f.pixel_width = gt[1];
         f.pixel_height = -gt[5];
@@ -392,6 +423,9 @@ struct sampler::impl
         for (std::size_t i = 0; i < inputs.size(); ++i)
         {
             const source_file& f = *inputs[i];
+            // In the file's own coordinate system on another planet, so that GDAL has no datum
+            // to convert between: the grid's coordinates are the file's.
+            GDALSetProjection(target, f.wkt.empty() ? wgs84_wkt.c_str() : f.wkt.c_str());
             const std::string overview = "NONE";
             const std::string source_band = std::to_string(band_number);
             const std::string xscale = "XSCALE=" + std::to_string(f.pixel_width / step);

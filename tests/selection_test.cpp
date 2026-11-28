@@ -7,6 +7,13 @@
 #include "geodesy/ellipsoid.hpp"
 #include "test_views.hpp"
 #include "tiling/selection.hpp"
+
+namespace
+{
+// The lowest height of the Earth's terrain, as the context takes it for a WGS84 pack of
+// format 1.0.
+constexpr double lowest_surface_height = -11500.0;
+} // namespace
 #include "tiling/tile.hpp"
 #include "vgl_test.hpp"
 

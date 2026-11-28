@@ -20,11 +20,6 @@
 namespace vgl::internal
 {
 
-// Heights between which every point of the Earth's surface lies, in metres above the WGS84
-// ellipsoid: the Challenger Deep and Everest, with the geoid's range and a margin.
-inline constexpr double lowest_surface_height = -11500.0;
-inline constexpr double highest_surface_height = 9000.0;
-
 inline constexpr double default_max_screen_space_error = 2.0;
 
 // A plane n . p + d >= 0 on its inner side. n need not be normalized.

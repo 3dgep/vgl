@@ -818,6 +818,21 @@ void decode_job::run() noexcept
     scratch = buffer<std::byte>();
 }
 
+height_range terrain_height_range(const vgl_context& ctx) noexcept
+{
+    height_range range; // The ellipsoid, where no pack has data.
+    for (const vgl_pack* p : ctx.packs)
+    {
+        const pack::layer_description& l = p->manifest.layer();
+        if (p->state == VGL_PACK_STATE_READY && pack::has_heights(l.type))
+        {
+            range.min = std::min(range.min, l.min_height);
+            range.max = std::max(range.max, l.max_height);
+        }
+    }
+    return range;
+}
+
 } // namespace vgl::internal
 
 using namespace vgl::internal;
@@ -1062,6 +1077,31 @@ extern "C" VGL_API vgl_result vgl_context_allocator_get(const vgl_context* conte
         return VGL_RESULT_INVALID_ARGUMENT;
     }
     *out_allocator = context->memory.host_interface();
+    return VGL_RESULT_SUCCESS;
+}
+
+extern "C" VGL_API vgl_result vgl_context_ellipsoid_get(const vgl_context* context,
+                                                        vgl_ellipsoid* out_ellipsoid)
+{
+    if (context == nullptr || out_ellipsoid == nullptr)
+    {
+        return VGL_RESULT_INVALID_ARGUMENT;
+    }
+    *out_ellipsoid = {context->shape.semi_major_axis(), context->shape.flattening()};
+    return VGL_RESULT_SUCCESS;
+}
+
+extern "C" VGL_API vgl_result vgl_context_height_range_get(const vgl_context* context,
+                                                           double* out_min_height,
+                                                           double* out_max_height)
+{
+    if (context == nullptr || out_min_height == nullptr || out_max_height == nullptr)
+    {
+        return VGL_RESULT_INVALID_ARGUMENT;
+    }
+    const height_range range = terrain_height_range(*context);
+    *out_min_height = range.min;
+    *out_max_height = range.max;
     return VGL_RESULT_SUCCESS;
 }
 

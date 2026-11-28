@@ -382,6 +382,57 @@ TEST_CASE(heights_come_from_the_deepest_level)
     CHECK_EQ(memory.live.load(), 0);
 }
 
+TEST_CASE(the_context_reports_its_ellipsoid_and_height_range)
+{
+    const test_pack pack = make_pack();
+    memory_io io;
+    io.packs["mem://a"] = &pack;
+    vgl_context_create_info info = context_info();
+    info.io = &io.table;
+    vgl_context* ctx = nullptr;
+    REQUIRE(vgl_context_create(&info, &ctx) == VGL_RESULT_SUCCESS);
+
+    vgl_ellipsoid e{};
+    CHECK_EQ(vgl_context_ellipsoid_get(ctx, &e), VGL_RESULT_SUCCESS);
+    CHECK_EQ(e.semi_major_axis, 6378137.0);
+    CHECK_NEAR(e.flattening, 1.0 / 298.257223563, 1e-15);
+    CHECK_EQ(vgl_context_ellipsoid_get(nullptr, &e), VGL_RESULT_INVALID_ARGUMENT);
+    CHECK_EQ(vgl_context_ellipsoid_get(ctx, nullptr), VGL_RESULT_INVALID_ARGUMENT);
+
+    // Without ready packs, the terrain is the ellipsoid.
+    double lo = 1.0;
+    double hi = 1.0;
+    CHECK_EQ(vgl_context_height_range_get(ctx, &lo, &hi), VGL_RESULT_SUCCESS);
+    CHECK_EQ(lo, 0.0);
+    CHECK_EQ(hi, 0.0);
+    vgl_pack* p = add_pack(ctx, "mem://a");
+    CHECK_EQ(vgl_context_height_range_get(ctx, &lo, &hi), VGL_RESULT_SUCCESS);
+    CHECK_EQ(hi, 0.0);
+    REQUIRE(vgl_context_update(ctx, nullptr) == VGL_RESULT_SUCCESS);
+    REQUIRE(state_of(p) == VGL_PACK_STATE_READY);
+
+    // With one, the pack's range, and the ellipsoid where it has no data.
+    CHECK_EQ(vgl_context_height_range_get(ctx, &lo, &hi), VGL_RESULT_SUCCESS);
+    CHECK_EQ(lo, std::min(pack.min_height, 0.0));
+    CHECK_EQ(hi, std::max(pack.max_height, 0.0));
+    CHECK(hi > 0.0);
+    CHECK_EQ(vgl_context_height_range_get(nullptr, &lo, &hi), VGL_RESULT_INVALID_ARGUMENT);
+    CHECK_EQ(vgl_context_height_range_get(ctx, nullptr, &hi), VGL_RESULT_INVALID_ARGUMENT);
+    CHECK_EQ(vgl_context_height_range_get(ctx, &lo, nullptr), VGL_RESULT_INVALID_ARGUMENT);
+    CHECK_EQ(vgl_pack_destroy(p), VGL_RESULT_SUCCESS);
+    CHECK_EQ(vgl_context_destroy(ctx), VGL_RESULT_SUCCESS);
+
+    // Another planet: a sphere of the Moon's radius.
+    const vgl_ellipsoid moon{1737400.0, 0.0};
+    info = context_info();
+    info.ellipsoid = &moon;
+    REQUIRE(vgl_context_create(&info, &ctx) == VGL_RESULT_SUCCESS);
+    CHECK_EQ(vgl_context_ellipsoid_get(ctx, &e), VGL_RESULT_SUCCESS);
+    CHECK_EQ(e.semi_major_axis, moon.semi_major_axis);
+    CHECK_EQ(e.flattening, 0.0);
+    CHECK_EQ(vgl_context_destroy(ctx), VGL_RESULT_SUCCESS);
+}
+
 TEST_CASE(higher_priority_packs_win)
 {
     const test_pack low = make_pack(layer_type::elevation, 0);

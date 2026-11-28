@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 Jeremiah van Oosten
 //
-// Constants and plain structures of the pack format, version 1.0 (docs/pack-format.md). Shared
+// Constants and plain structures of the pack format, version 1.1 (docs/pack-format.md). Shared
 // by the readers in this module and the writers in the baker.
 
 #ifndef VGL_PROVIDERS_PACK_FORMAT_HPP
@@ -17,7 +17,9 @@ namespace vgl::internal::pack
 {
 
 inline constexpr std::uint16_t major_version = 1;
-inline constexpr std::uint16_t minor_version = 0;
+inline constexpr std::uint16_t minor_version = 1;
+// Shards use nothing that version 1.1 added, so writers give them the minor version 0.
+inline constexpr std::uint16_t shard_minor_version = 0;
 
 inline constexpr std::array<std::byte, 4> manifest_magic = {
     std::byte{'V'}, std::byte{'G'}, std::byte{'L'}, std::byte{'M'}};
@@ -29,7 +31,8 @@ inline constexpr std::string_view manifest_file_name = "pack.vglm";
 // Sizes of fixed structures, in bytes.
 inline constexpr std::size_t manifest_header_size = 32;
 inline constexpr std::size_t section_entry_size = 32;
-inline constexpr std::size_t layer_section_size = 64;
+inline constexpr std::size_t layer_section_size = 64;     // Version 1.0, the minimum.
+inline constexpr std::size_t layer_section_size_1_1 = 80; // With the height range.
 inline constexpr std::size_t shard_index_header_size = 24;
 inline constexpr std::size_t shard_index_entry_size = 24;
 inline constexpr std::size_t shard_header_size = 64;
@@ -92,7 +95,16 @@ struct layer_description
     double south = 0.0;
     double east = 0.0;
     double north = 0.0;
+    // Version 1.1: bounds of every decoded height in the pack, for elevation and geoid packs.
+    // A version 1.0 pack has the Earth's range, since only WGS84 packs were baked then.
+    double min_height = 0.0;
+    double max_height = 0.0;
 };
+
+// The height range of an elevation or geoid pack without one (version 1.0): every point of the
+// Earth's surface lies within it, in metres above the WGS84 ellipsoid.
+inline constexpr double earth_min_height = -11500.0;
+inline constexpr double earth_max_height = 9000.0;
 
 // SHARD_INDEX entry (section 4.5).
 struct shard_entry

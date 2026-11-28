@@ -284,6 +284,7 @@ struct cached_box
     bool has_horizon_point = false;
     double min_height = 0.0;
     double max_height = 0.0;
+    double lowest_height = 0.0; // Of the terrain anywhere, which the horizon point depends on.
     std::uint64_t last_used = 0;
 };
 
@@ -308,6 +309,17 @@ availability find_tile(vgl_context& ctx,
 // The geoid height at a position in degrees, from the deepest geoid tile loaded there; starts
 // the reads for finer ones. False without a ready geoid pack, or before it has a tile there.
 [[nodiscard]] bool sample_geoid(vgl_context& ctx, double lat, double lon, double& out) noexcept;
+
+// Heights between which all the terrain lies, in metres above the ellipsoid.
+struct height_range
+{
+    double min = 0.0;
+    double max = 0.0;
+};
+
+// The range of the terrain's heights: those that the ready elevation and geoid packs declare,
+// and the ellipsoid's, where no pack has data.
+[[nodiscard]] height_range terrain_height_range(const vgl_context& ctx) noexcept;
 
 // Selects tiles for the context's view and starts the reads they need.
 void select_tiles(vgl_context& ctx) noexcept;

@@ -10,6 +10,7 @@
 #define VGL_BACKENDS_ATMOSPHERE_VIEW_HPP
 
 #include <vgl/base.h>
+#include <vgl/geodesy.h>
 
 #include <array>
 #include <cmath>
@@ -43,13 +44,15 @@ inline vgl_dvec3 atmosphere_sun(const vgl_dmat4& view, const vgl_dvec3& sun)
 }
 
 // The atmosphere's values for a view matrix and a sun direction along the ECEF axes, which
-// need not be normalized and may be zero (atmosphere_sun). The atmosphere is the Earth's, over
-// the WGS84 ellipsoid.
-inline atmosphere_view atmosphere_for(const vgl_dmat4& view, const vgl_dvec3& sun_direction)
+// need not be normalized and may be zero (atmosphere_sun), over the context's ellipsoid
+// (vgl_context_ellipsoid_get). The shaders take the planet's radius from the camera's place
+// and height (vgl_planet_set in atmosphere.glsl).
+inline atmosphere_view
+atmosphere_for(const vgl_dmat4& view, const vgl_dvec3& sun_direction, const vgl_ellipsoid& e)
 {
     // The ellipsoid becomes a sphere of its semi-major axis when z stretches by a / b.
-    constexpr double semi_major = 6378137.0;
-    constexpr double stretch = 1.0 / (1.0 - 1.0 / 298.257223563);
+    const double semi_major = e.semi_major_axis;
+    const double stretch = 1.0 / (1.0 - e.flattening);
     const std::array<double, 3> scale = {1e-3, 1e-3, 1e-3 * stretch};
     const double* m = &view.m[0];
     atmosphere_view a;

@@ -8,6 +8,20 @@ The pack format has its own version number, independent of the library version.
 
 ## [Unreleased]
 
+### Added
+
+- Other planets, first step (design document, section 7.7): the context's reference ellipsoid
+  and the range of its terrain's heights (`vgl_context_ellipsoid_get`,
+  `vgl_context_height_range_get`, `vgl::context::ellipsoid_get` and `height_range_get`).
+  Selection, horizon culling and picking bound terrain not loaded yet by the range the packs
+  declare, instead of the Earth's heights, and the backends' atmosphere and clouds take the
+  planet's size from the ellipsoid.
+- Pack format 1.1: elevation and geoid packs record the range of their heights in the `LAYER`
+  section, which the baker writes and `vgl-bake validate` checks. Packs of format 1.0 keep the
+  Earth's range, and readers of 1.0 read packs of 1.1.
+- The baker's `ellipsoid` setting bakes packs of other planets, such as a sphere for Mars, from
+  sources in their own geographic coordinates.
+
 ## [1.1.0] - 2026-11-28
 
 ### Added

@@ -12,6 +12,7 @@
 #define vec4 float4
 #define mix lerp
 #define VGL_CONST static const
+#define VGL_STATIC static
 #define VGL_ATAN2(y, x) atan2(y, x)
 #include "../common/atmosphere.glsl"
 
@@ -242,6 +243,7 @@ struct pixel_output
 
 pixel_output ps_main(varyings i)
 {
+    vgl_planet_set(u_camera_km, u_camera_height);
     float height;
     float3 normal;
     surface(i.uv, height, normal);
@@ -406,6 +408,7 @@ sky_varyings sky_vs_main(uint id : SV_VertexID)
 
 float4 sky_ps_main(sky_varyings i) : SV_Target
 {
+    vgl_planet_set(u_camera_km, u_camera_height);
     // The view ray through the pixel, from a point on it in camera space, half way in depth.
     float4 q = mul(u_inverse_projection, float4(i.ndc, 0.5, 1.0));
     float3 direction = normalize(to_planet(q.xyz / q.w));
@@ -457,6 +460,7 @@ struct star_varyings
 
 star_varyings stars_vs_main(star_input v)
 {
+    vgl_planet_set(u_camera_km, u_camera_height);
     star_varyings o;
     float3 d = float3(dot(u_celestial[0].xyz, v.direction), dot(u_celestial[1].xyz, v.direction),
                       dot(u_celestial[2].xyz, v.direction));

@@ -283,6 +283,11 @@ void inspect(const std::filesystem::path& pack_directory, std::ostream& out)
         << "shard level     " << int{l.shard_level} << '\n'
         << "bounds          " << l.west << ", " << l.south << ", " << l.east << ", " << l.north
         << '\n';
+    if (pack::has_heights(l.type))
+    {
+        out << "heights         " << l.min_height << " m to " << l.max_height << " m"
+            << (m.minor_version() == 0 ? " (format 1.0: the Earth's range)" : "") << '\n';
+    }
     for (std::uint32_t i = 0; i < m.metadata_count(); ++i)
     {
         const pack::metadata_entry e = m.metadata(i);
@@ -468,6 +473,11 @@ validation_report validate(const std::filesystem::path& pack_directory, std::ost
     for (const auto& [key, e] : tiles)
     {
         const tile_id t = vgl::internal::tile_from_key(key);
+        if (e.min < l.min_height || e.max > l.max_height)
+        {
+            ++r.range_violations;
+            report(t, "heights lie outside the pack's height range");
+        }
 
         // Shared borders with the eastern and southern neighbours, across the antimeridian too.
         const auto east = tiles.find(vgl::internal::tile_key(vgl::internal::tile_east(t)));
@@ -550,7 +560,8 @@ validation_report validate(const std::filesystem::path& pack_directory, std::ost
     }
     out << r.tiles << " tiles read and decoded; " << r.border_mismatches << " border mismatches, "
         << r.pole_mismatches << " pole mismatches, " << r.child_mask_mismatches
-        << " child mask mismatches, " << r.child_bound_violations << " child bound violations\n";
+        << " child mask mismatches, " << r.child_bound_violations << " child bound violations, "
+        << r.range_violations << " height range violations\n";
     return r;
 }
 

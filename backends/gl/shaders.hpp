@@ -242,6 +242,7 @@ vec3 blend(vec3 below, sampler2D layer, vec4 uv, float opacity)
 
 void main()
 {
+    vgl_planet_set(u_camera_km, u_camera_height);
     float height;
     vec3 normal;
     surface(height, normal);
@@ -422,6 +423,7 @@ out vec3 v_color;
 
 void main()
 {
+    vgl_planet_set(u_camera_km, u_camera_height);
     vec3 d = u_celestial * a_direction;
     vec4 clip = u_projection * vec4(d, 0.0); // A direction: at infinity.
     float visible = 1.0;
@@ -480,6 +482,7 @@ layout(location = 0) out vec4 o_color;
 
 void main()
 {
+    vgl_planet_set(u_camera_km, u_camera_height);
     // The view ray through the pixel, from a point on it in camera space.
     vec4 q = u_inverse_projection * vec4(v_ndc, u_mid_depth, 1.0);
     vec3 direction = normalize(u_to_planet * (q.xyz / q.w));

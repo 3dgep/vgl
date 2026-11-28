@@ -1017,10 +1017,12 @@ void draw_items(vgl_gl_backend& b,
     const bool atmosphere =
         vgl::backends::has(info.features, VGL_DRAW_FEATURE_ATMOSPHERE) && view != nullptr;
     atmosphere_view air;
+    vgl_ellipsoid planet{};
+    static_cast<void>(vgl_context_ellipsoid_get(b.context, &planet));
     vgl_dvec3 sun = info.sun_direction;
     if (atmosphere)
     {
-        air = vgl::backends::atmosphere_for(*view, sun);
+        air = vgl::backends::atmosphere_for(*view, sun, planet);
         sun = vgl::backends::atmosphere_sun(*view, sun);
     }
     // The clouds, with the atmosphere, on their own texture unit.
@@ -1033,8 +1035,8 @@ void draw_items(vgl_gl_backend& b,
         const double height =
             info.cloud_height > 0.0 ? info.cloud_height : vgl::backends::default_cloud_height;
         clouds.height_km = static_cast<float>(height * 1e-3);
-        clouds.texel_km =
-            static_cast<float>(vgl::backends::cloud_texel_km(b.cloud_levels.width[0]));
+        clouds.texel_km = static_cast<float>(
+            vgl::backends::cloud_texel_km(b.cloud_levels.width[0], planet.semi_major_axis));
     }
     set_atmosphere(gl, b.u_terrain_atmosphere, atmosphere, air, clouds);
 

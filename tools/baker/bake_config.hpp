@@ -23,7 +23,7 @@ namespace pack = vgl::internal::pack;
 // Height reference of a source's values (design document, section 8.3).
 enum class vertical_datum : std::uint8_t
 {
-    ellipsoid, // Heights above the WGS84 ellipsoid, or geoid heights for a geoid source.
+    ellipsoid, // Heights above the pack's ellipsoid, or geoid heights for a geoid source.
     egm2008,   // Heights above the EGM2008 geoid, such as Copernicus DEM. GEBCO uses this too.
 };
 
@@ -78,6 +78,10 @@ struct bake_config
     std::vector<double> height_steps; // One per level from min_level; empty for imagery.
     int zstd_level = 19;
     std::filesystem::path geoid; // Geoid pack, needed for egm2008 sources.
+    // The reference ellipsoid: WGS84, or another planet's. Sources must use geographic
+    // coordinates on it.
+    double semi_major_axis = 6378137.0;
+    double inverse_flattening = 298.257223563; // 0 for a sphere.
     std::vector<std::pair<std::string, std::string>> metadata;
     std::vector<source_config> sources; // Highest priority first.
     // The configuration as read, without comments or spacing: a resumed bake must match it.
@@ -87,6 +91,9 @@ struct bake_config
 // Reads and checks a configuration file. Throws std::runtime_error with a message that names
 // the problem.
 [[nodiscard]] bake_config load_bake_config(const std::filesystem::path& file);
+
+// True if the configuration's ellipsoid is WGS84.
+[[nodiscard]] bool is_wgs84(const bake_config& c) noexcept;
 
 // Default quantization steps (docs/pack-format.md, section 6.2 and 6.4).
 [[nodiscard]] double default_height_step(pack::layer_type layer, std::uint32_t level) noexcept;

@@ -140,7 +140,11 @@ probe probe_at(vgl_context& ctx, double lat, double lon) noexcept
 
 // The distance from a position to the nearest edge of a region around it, in metres: a lower
 // bound for any path that leaves the region, at any height above the deepest terrain.
-double distance_to_edge(const ellipsoid& e, const degree_region& r, double lat, double lon) noexcept
+double distance_to_edge(const ellipsoid& e,
+                        double lowest_height,
+                        const degree_region& r,
+                        double lat,
+                        double lon) noexcept
 {
     double d_lon = lon - r.west;
     if (d_lon < -180.0)
@@ -155,7 +159,7 @@ double distance_to_edge(const ellipsoid& e, const degree_region& r, double lat, 
         std::asin(std::min(std::sin(radians(std::min(ew, 90.0))) * cos_lat, 1.0));
     const double angle = std::min(radians(ns), ew_angle);
     // A chord between two points at least this far from the centre.
-    const double radius = e.semi_minor_axis() + lowest_surface_height - shell_margin;
+    const double radius = e.semi_minor_axis() + lowest_height - shell_margin;
     return 2.0 * radius * std::sin(0.5 * std::min(angle, pi));
 }
 
@@ -182,19 +186,19 @@ extern "C" VGL_API vgl_result vgl_context_ray_query(vgl_context* context,
     vgl_context& ctx = *context;
     const ellipsoid& e = ctx.shape;
     const dvec3 d = raw * (1.0 / norm);
+    const height_range range = terrain_height_range(ctx);
 
     // The part of the ray between the shells that hold every height the terrain can have.
     double begin = 0.0;
     double end = 0.0;
-    if (!meet_shell(e, o, d, highest_surface_height + shell_margin, begin, end) || end < 0.0)
+    if (!meet_shell(e, o, d, range.max + shell_margin, begin, end) || end < 0.0)
     {
         return VGL_RESULT_NOT_FOUND;
     }
     begin = std::max(begin, 0.0);
     double inner_near = 0.0;
     double inner_far = 0.0;
-    if (meet_shell(e, o, d, lowest_surface_height - shell_margin, inner_near, inner_far) &&
-        inner_far > begin)
+    if (meet_shell(e, o, d, range.min - shell_margin, inner_near, inner_far) && inner_far > begin)
     {
         // Under the deepest terrain, the ray is under the terrain: it ends there at the latest.
         end = std::min(end, std::max(inner_near, begin));
@@ -235,7 +239,8 @@ extern "C" VGL_API vgl_result vgl_context_ray_query(vgl_context* context,
         const double clearance = g.height - p.bound;
         if (clearance > fine)
         {
-            next = std::max(std::min(clearance, distance_to_edge(e, p.region, lat, lon)), fine);
+            next = std::max(std::min(clearance, distance_to_edge(e, range.min, p.region, lat, lon)),
+                            fine);
         }
         t = std::min(t + next, end);
     }

@@ -140,7 +140,7 @@ shard_writer::output shard_writer::finish(int zstd_level) const
     byte_writer w;
     w.bytes(pack::shard_magic);
     w.u16(pack::major_version);
-    w.u16(pack::minor_version);
+    w.u16(pack::shard_minor_version);
     w.u8(static_cast<std::uint8_t>(type_));
     w.u8(root_level_);
     w.u8(base_ ? pack::shard_flag_base : 0);
@@ -203,6 +203,13 @@ std::vector<std::byte> write_manifest(const manifest_contents& c, int zstd_level
     layer.f64(l.south);
     layer.f64(l.east);
     layer.f64(l.north);
+    // The height range of version 1.1, for packs with heights; imagery packs stay version 1.0.
+    const bool heights = pack::has_heights(l.type) && !c.version_1_0;
+    if (heights)
+    {
+        layer.f64(l.min_height);
+        layer.f64(l.max_height);
+    }
     add(pack::section_layer, layer.take(), false);
 
     if (pack::has_heights(l.type))
@@ -269,7 +276,7 @@ std::vector<std::byte> write_manifest(const manifest_contents& c, int zstd_level
     byte_writer w;
     w.bytes(pack::manifest_magic);
     w.u16(pack::major_version);
-    w.u16(pack::minor_version);
+    w.u16(heights ? pack::minor_version : std::uint16_t{0});
     w.u32(static_cast<std::uint32_t>(sections.size()));
     w.u32(0);
     w.u64(offset);

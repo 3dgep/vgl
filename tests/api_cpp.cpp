@@ -72,6 +72,8 @@ void check_context()
     {
         return;
     }
+    CHECK(ctx->ellipsoid_get().semi_major_axis == 6378137.0);
+    CHECK(ctx->height_range_get() == std::make_pair(0.0, 0.0));
     vgl::expected<vgl::pack> p = vgl::pack::create(*ctx, "nowhere");
     CHECK(p.has_value());
     CHECK(files.reads == 1);

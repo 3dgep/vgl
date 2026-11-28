@@ -961,10 +961,12 @@ void draw_items(vgl_d3d11_backend& b,
     vgl_dmat4 inverse{};
     const bool sky = atmosphere && vgl::backends::invert(projection, inverse);
     vgl_dvec3 sun = info.sun_direction;
+    vgl_ellipsoid planet{};
+    static_cast<void>(vgl_context_ellipsoid_get(b.context, &planet));
     if (atmosphere)
     {
         const vgl::backends::atmosphere_view air =
-            vgl::backends::atmosphere_for(*view, info.sun_direction);
+            vgl::backends::atmosphere_for(*view, info.sun_direction, planet);
         sun = vgl::backends::atmosphere_sun(*view, sun);
         for (std::size_t i = 0; i < 3; ++i)
         {
@@ -990,7 +992,8 @@ void draw_items(vgl_d3d11_backend& b,
             info.cloud_height > 0.0 ? info.cloud_height : vgl::backends::default_cloud_height;
         fc.cloud = {1.0f,
                     static_cast<float>(height * 1e-3),
-                    static_cast<float>(vgl::backends::cloud_texel_km(b.cloud_levels.width[0])),
+                    static_cast<float>(vgl::backends::cloud_texel_km(b.cloud_levels.width[0],
+                                                                     planet.semi_major_axis)),
                     0.0f};
     }
     const bool stars = vgl::backends::has(info.features, VGL_DRAW_FEATURE_STARS) &&

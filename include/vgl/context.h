@@ -108,6 +108,44 @@ VGL_API vgl_result vgl_context_allocator_get(const vgl_context* context,
                                              vgl_allocator_interface* out_allocator);
 
 /**
+ * Gets the reference ellipsoid of a context, which its packs use and its heights are above:
+ * the one it was created with, or WGS84. Backends take the planet's size from it, for the
+ * atmosphere and the clouds.
+ *
+ * @param context        The context.
+ * @param out_ellipsoid  Receives the ellipsoid.
+ *
+ * @retval VGL_RESULT_SUCCESS           The ellipsoid was written.
+ * @retval VGL_RESULT_INVALID_ARGUMENT  A pointer is null.
+ *
+ * @par Thread safety
+ * Free-threaded.
+ */
+VGL_API vgl_result vgl_context_ellipsoid_get(const vgl_context* context,
+                                             vgl_ellipsoid* out_ellipsoid);
+
+/**
+ * Gets the heights between which the context's terrain lies, in metres above the ellipsoid:
+ * the range that its ready elevation and geoid packs declare, together with the ellipsoid
+ * itself, where no pack has data. Selection culls tiles not loaded yet by it, and backends
+ * span their height colours over it. A pack of format 1.0, which declares no range, has the
+ * Earth's, from -11,500 m to 9,000 m. Without packs, both are 0.
+ *
+ * @param context         The context.
+ * @param out_min_height  Receives the lowest height.
+ * @param out_max_height  Receives the highest height.
+ *
+ * @retval VGL_RESULT_SUCCESS           The heights were written.
+ * @retval VGL_RESULT_INVALID_ARGUMENT  A pointer is null.
+ *
+ * @par Thread safety
+ * Context-synchronized.
+ */
+VGL_API vgl_result vgl_context_height_range_get(const vgl_context* context,
+                                                double* out_min_height,
+                                                double* out_max_height);
+
+/**
  * Passes a message to the context's log callback, if one is set and the level is enabled.
  * Libraries that work on behalf of a context, such as the backends, log through it, so that
  * their messages reach the host's log (docs/c-api.md, section 13).

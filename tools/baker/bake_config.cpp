@@ -3,6 +3,7 @@
 
 #include "bake_config.hpp"
 
+#include "geodesy/ellipsoid.hpp"
 #include "tiling/tile.hpp"
 #include <nlohmann/json.hpp>
 
@@ -103,6 +104,11 @@ std::vector<std::string> string_list(const json& value)
 }
 
 } // namespace
+
+bool is_wgs84(const bake_config& c) noexcept
+{
+    return c.semi_major_axis == 6378137.0 && c.inverse_flattening == 298.257223563;
+}
 
 double default_height_step(pack::layer_type layer, std::uint32_t level) noexcept
 {
@@ -222,6 +228,32 @@ bake_config load_bake_config(const std::filesystem::path& file)
             c.south = r[1];
             c.east = r[2];
             c.north = r[3];
+        }
+        if (j.contains("ellipsoid"))
+        {
+            const json& e = j.at("ellipsoid");
+            if (e.is_string() && e.get<std::string>() == "wgs84")
+            {
+                // The default.
+            }
+            else if (e.is_object())
+            {
+                c.semi_major_axis = e.at("semi_major_axis").get<double>();
+                c.inverse_flattening = e.value("inverse_flattening", 0.0);
+                const double f = c.inverse_flattening == 0.0 ? 0.0 : 1.0 / c.inverse_flattening;
+                if (!vgl::internal::ellipsoid::is_valid(c.semi_major_axis, f))
+                {
+                    fail(file,
+                         "\"ellipsoid\" must have a positive \"semi_major_axis\" in metres and "
+                         "an \"inverse_flattening\" above 2, or 0 for a sphere");
+                }
+            }
+            else
+            {
+                fail(file,
+                     "\"ellipsoid\" must be \"wgs84\" or an object with \"semi_major_axis\" "
+                     "and \"inverse_flattening\"");
+            }
         }
         const std::string filter = j.value("filter", "average");
         if (filter == "average")
@@ -378,6 +410,12 @@ bake_config load_bake_config(const std::filesystem::path& file)
     if (needs_geoid && c.geoid.empty())
     {
         fail(file, "sources referenced to egm2008 need \"geoid\": the path of a geoid pack");
+    }
+    if (needs_geoid && !is_wgs84(c))
+    {
+        fail(file,
+             "egm2008 is the Earth's geoid: sources of a pack on another ellipsoid give heights "
+             "above it, \"datum\": \"ellipsoid\"");
     }
     return c;
 }

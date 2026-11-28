@@ -170,6 +170,24 @@ public:
         return table;
     }
 
+    // The reference ellipsoid of the context. The context must be valid.
+    [[nodiscard]] vgl_ellipsoid ellipsoid_get() const noexcept
+    {
+        vgl_ellipsoid e{};
+        assert(handle_ != nullptr);
+        static_cast<void>(vgl_context_ellipsoid_get(handle_, &e));
+        return e;
+    }
+
+    // The heights between which the terrain lies, lowest first. The context must be valid.
+    [[nodiscard]] std::pair<double, double> height_range_get() const noexcept
+    {
+        std::pair<double, double> range{};
+        assert(handle_ != nullptr);
+        static_cast<void>(vgl_context_height_range_get(handle_, &range.first, &range.second));
+        return range;
+    }
+
     // Passes a message to the context's log callback.
     [[nodiscard]] result log(log_level level, const char* message) const noexcept
     {

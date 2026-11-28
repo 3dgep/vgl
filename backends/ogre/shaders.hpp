@@ -218,6 +218,7 @@ OUT(float vgl_depth, SV_Depth)
 #endif
 MAIN_DECLARATION
 {
+    vgl_planet_set(u_camera.xyz, u_camera.w);
     int debug = int(u_light.w);
     bool sea = u_frame.x > 0.5;
     float layers = u_item.x;
@@ -410,6 +411,7 @@ MAIN_PARAMETERS
 IN(vec2 v_ndc, TEXCOORD0)
 MAIN_DECLARATION
 {
+    vgl_planet_set(u_camera.xyz, u_camera.w);
     // The view ray through the pixel, from a point on it in camera space, between the near and
     // far planes in every depth convention.
     vec4 q = mul(u_inverse_projection, vec4(v_ndc, 0.5, 1.0));
@@ -472,6 +474,7 @@ OUT(vec2 v_corner, TEXCOORD0)
 OUT(vec3 v_color, TEXCOORD1)
 MAIN_DECLARATION
 {
+    vgl_planet_set(u_camera.xyz, u_camera.w);
     vec3 a = vertex.xyz;
     vec3 d = vec3(dot(u_celestial0.xyz, a), dot(u_celestial1.xyz, a), dot(u_celestial2.xyz, a));
     vec4 clip = mul(u_projection, vec4(d, 0.0));

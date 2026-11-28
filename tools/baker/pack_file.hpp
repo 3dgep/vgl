@@ -128,7 +128,13 @@ public:
     // Geoid height in metres at a position in degrees.
     [[nodiscard]] double height(double latitude, double longitude) const noexcept;
 
+    // The pack's ellipsoid.
+    [[nodiscard]] double semi_major_axis() const noexcept { return semi_major_axis_; }
+    [[nodiscard]] double inverse_flattening() const noexcept { return inverse_flattening_; }
+
 private:
+    double semi_major_axis_ = 0.0;
+    double inverse_flattening_ = 0.0;
     std::uint32_t level_ = 0;
     std::uint32_t size_ = 0;
     std::vector<decoded_tile> tiles_; // Every tile of the deepest level, indexed by row and column.
