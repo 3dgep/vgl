@@ -12,8 +12,6 @@ namespace sample
 namespace
 {
 
-constexpr double semi_major = 6378137.0;
-constexpr double semi_minor = 6356752.314245;
 constexpr double min_clearance = 20.0; // Metres above the terrain.
 constexpr double max_altitude = 5.0e7; // Metres above the ellipsoid.
 constexpr double max_tilt = 85.0;      // Degrees from looking straight down at the pivot.
@@ -103,10 +101,9 @@ vgl_dvec3 up_at(double latitude, double longitude)
     return {std::cos(lat) * std::cos(lon), std::cos(lat) * std::sin(lon), std::sin(lat)};
 }
 
-vgl_dvec3 up_at(const vgl_dvec3& ecef)
+vgl_dvec3 up_at(const vgl_ellipsoid& planet, const vgl_dvec3& ecef)
 {
-    const vgl::expected<vgl_geodetic> g =
-        vgl::ellipsoid_ecef_to_geodetic(vgl::ellipsoid_wgs84_get(), ecef);
+    const vgl::expected<vgl_geodetic> g = vgl::ellipsoid_ecef_to_geodetic(planet, ecef);
     return g ? up_at(vgl::radians_to_degrees(g->latitude), vgl::radians_to_degrees(g->longitude))
              : normalize(ecef);
 }
@@ -118,13 +115,13 @@ vgl_dvec3 up_at(const vgl_dvec3& ecef)
 // direction of its centre.
 camera camera_of(const pose& p, const camera& previous, bool keep_down = false)
 {
-    const vgl::expected<vgl_geodetic> g =
-        vgl::ellipsoid_ecef_to_geodetic(vgl::ellipsoid_wgs84_get(), p.eye);
+    const vgl::expected<vgl_geodetic> g = vgl::ellipsoid_ecef_to_geodetic(previous.planet, p.eye);
     if (!g)
     {
         return previous;
     }
     camera c;
+    c.planet = previous.planet;
     c.latitude = vgl::radians_to_degrees(g->latitude);
     c.longitude = vgl::radians_to_degrees(g->longitude);
     c.altitude = g->height;
@@ -202,8 +199,8 @@ bool globe_navigation::pick(const camera& c, double x, double y, vgl_dvec3& out)
     const vgl_dvec3 dir = ray(c, x, y);
     // The ellipsoid raised to the terrain, but never above the camera, scaled to a unit sphere.
     const double h = std::min(ground_, c.altitude - 1.0);
-    const double a = semi_major + h;
-    const double b = semi_minor + h;
+    const double a = c.planet.semi_major_axis + h;
+    const double b = c.planet.semi_major_axis * (1.0 - c.planet.flattening) + h;
     const vgl_dvec3 eye = camera_eye(c);
     const vgl_dvec3 o{eye.x / a, eye.y / a, eye.z / b};
     const vgl_dvec3 d{dir.x / a, dir.y / a, dir.z / b};
@@ -262,7 +259,7 @@ vgl_dvec3 globe_navigation::anchor(const camera& c, double x, double y) const
         return p;
     }
     return *vgl::ellipsoid_geodetic_to_ecef(
-        vgl::ellipsoid_wgs84_get(),
+        c.planet,
         {vgl::degrees_to_radians(c.latitude), vgl::degrees_to_radians(c.longitude), ground_});
 }
 
@@ -318,13 +315,13 @@ void globe_navigation::walk(camera& c, double forward, double right) const
     // direction, since the axis is square to the eye.
     const vgl_dvec3 axis = normalize(cross(camera_eye(c), towards));
     const double altitude = c.altitude;
-    c = camera_of(rotated(pose_of(c), axis, along / semi_major), c, true);
+    c = camera_of(rotated(pose_of(c), axis, along / c.planet.semi_major_axis), c, true);
     c.altitude = altitude;
 }
 
 void globe_navigation::orbit_by(camera& c, const vgl_dvec3& pivot, double yaw, double tilt) const
 {
-    const vgl_dvec3 n = up_at(pivot);
+    const vgl_dvec3 n = up_at(c.planet, pivot);
     pose p = pose_of(c);
     // Turn about the vertical through the pivot.
     if (yaw != 0.0)
@@ -347,7 +344,8 @@ void globe_navigation::orbit_by(camera& c, const vgl_dvec3& pivot, double yaw, d
             // where the camera looks straight down, its image's up level with its own horizon.
             // For a pivot off the centre of the view, that comes before the eye is above it.
             const auto above_horizon = [&](double angle) {
-                return dot(rotate(p.up, k, angle), up_at(add(pivot, rotate(offset, k, angle))));
+                return dot(rotate(p.up, k, angle),
+                           up_at(c.planet, add(pivot, rotate(offset, k, angle))));
             };
             if (above_horizon(tilt) < 0.0)
             {
@@ -909,7 +907,8 @@ void globe_navigation::start_throw(const camera& c)
     // view each second to start, and stops below a hundred-and-fiftieth. A spin's rate is
     // measured the same way, at the rim of the globe.
     const double span = std::max(c.altitude - ground_, 1.0) * 2.0 *
-                        std::tan(vgl::degrees_to_radians(field_of_view_) / 2.0) / semi_major;
+                        std::tan(vgl::degrees_to_radians(field_of_view_) / 2.0) /
+                        c.planet.semi_major_axis;
     throw_stop_ = span / 150.0;
     throwing_ = throw_rate_ > span / 20.0;
 }
@@ -970,7 +969,7 @@ void globe_navigation::fly_to(const camera& from, const camera& to)
     // The ground covered, along the great circle, and the turn of the view.
     const double angle =
         std::acos(std::clamp(dot(place_direction(from), place_direction(to)), -1.0, 1.0));
-    const double ground = angle * semi_major;
+    const double ground = angle * from.planet.semi_major_axis;
     const double turn = std::max(std::fabs(std::remainder(to.heading - from.heading, 360.0)),
                                  std::fabs(to.pitch - from.pitch));
     const double zoom =

@@ -57,9 +57,14 @@ void on_mouse_button(GLFWwindow* window, int button, int action, int mods)
         in.last_click = now;
         in.click_x = x;
         in.click_y = y;
-        const drag mode = (mods & GLFW_MOD_SHIFT) != 0     ? drag::orbit
+        const drag mode = in.walking                       ? drag::look
+                          : (mods & GLFW_MOD_SHIFT) != 0   ? drag::orbit
                           : (mods & GLFW_MOD_CONTROL) != 0 ? drag::look
                                                            : drag::pan;
+        if (in.walking)
+        {
+            in.last_click = -1.0; // No double-clicks while walking.
+        }
         in.nav->press(mode, x, y, c);
     }
     else if (button == GLFW_MOUSE_BUTTON_MIDDLE)
@@ -81,7 +86,7 @@ void on_cursor(GLFWwindow* window, double x, double y)
 void on_scroll(GLFWwindow* window, double /*dx*/, double dy)
 {
     glfw_controls& in = controls_of(window);
-    if (in.ui->wants_mouse())
+    if (in.ui->wants_mouse() || in.walking)
     {
         return;
     }
@@ -141,6 +146,10 @@ void on_key(GLFWwindow* window, int key, int /*scancode*/, int action, int /*mod
     case GLFW_KEY_N:
     case GLFW_KEY_R:
     {
+        if (in.walking)
+        {
+            break;
+        }
         camera to = *in.camera;
         to.heading = 0.0; // North up.
         if (key == GLFW_KEY_R)
@@ -152,15 +161,24 @@ void on_key(GLFWwindow* window, int key, int /*scancode*/, int action, int /*mod
     }
     case GLFW_KEY_U:
     {
+        if (in.walking)
+        {
+            break;
+        }
         camera to = *in.camera;
         to.pitch = 90.0;
         in.nav->fly_to(*in.camera, to);
         break;
     }
     default:
-        if (key >= GLFW_KEY_1 && key < GLFW_KEY_1 + static_cast<int>(places.size()))
+        if (in.earth_places && key >= GLFW_KEY_1 &&
+            key < GLFW_KEY_1 + static_cast<int>(places.size()))
         {
             in.nav->fly_to(*in.camera, places[static_cast<std::size_t>(key - GLFW_KEY_1)].camera);
+        }
+        else if (in.on_key != nullptr)
+        {
+            in.on_key(in.key_user_data, key);
         }
         break;
     }

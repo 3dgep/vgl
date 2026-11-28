@@ -32,6 +32,14 @@ struct glfw_controls
     // The two fingers of a touch gesture, by the browser's identifiers, while it lasts.
     bool two_fingers = false;
     std::array<long, 2> finger_ids{};
+    // 1 to 7 fly to the Earth's places (sample_check.hpp); off for another planet.
+    bool earth_places = true;
+    // Walking on the ground: a left drag looks around, and the wheel and the keys that fly the
+    // camera do nothing.
+    bool walking = false;
+    // Called with keys the controls do not use, for the sample's own.
+    void (*on_key)(void* user_data, int key) = nullptr;
+    void* key_user_data = nullptr;
 };
 
 // Points the window's user pointer at the controls and installs its callbacks. Install them

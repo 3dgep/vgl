@@ -138,6 +138,7 @@ if(TARGET vgl_gl AND NOT ANDROID AND NOT IOS)
         # has, so it is a test only on request. CI runs it under Xvfb with Mesa.
         option(VGL_TEST_GL "Run the OpenGL samples' checks as tests (needs a display)" OFF)
         add_subdirectory(gl)
+        add_subdirectory(planet)
         # The pure-C sample's loop does not fit a browser, which calls the page's frames.
         if(NOT EMSCRIPTEN)
             add_subdirectory(c)

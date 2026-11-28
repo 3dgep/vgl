@@ -27,6 +27,12 @@ The pack format has its own version number, independent of the library version.
   planet, down to level 28. A generator's pack is a layer like an elevation pack. Each request
   has its samples' positions from the global grid, so shared edges get the same inputs, and
   beyond level 0 the parent's heights, so that a generator can add only the finer detail.
+- The procedural planet sample (`samples/planet`, `vgl-planet`): a planet of 1,000 km radius
+  whose terrain a noise generator fills down to samples 19 cm apart, with continents, ridged
+  mountain ranges, and hills from smooth plains to rough country, flown around with the
+  shared navigation and walked on with G, with a check that lands on the ground. The samples'
+  camera takes its planet's ellipsoid (`sample::camera::planet`), and the GLFW controls have a
+  walking mode and the sample's own keys.
 
 ## [1.1.0] - 2026-11-28
 

@@ -87,7 +87,8 @@ inline vgl_dmat4 perspective_reversed(double fovy, double aspect, double near_pl
 
 // Where a camera is and where it looks: over a point of the globe, turned to a heading
 // (clockwise from north) and tilted down by a pitch (90 looks straight down). Angles in
-// degrees, the altitude in metres above the ellipsoid.
+// degrees, the altitude in metres above the planet's ellipsoid, WGS84 unless the sample sets
+// another, as the context's (vgl_context_ellipsoid_get).
 struct camera
 {
     double latitude = 0.0;
@@ -95,11 +96,12 @@ struct camera
     double altitude = 2.0e7;
     double heading = 0.0;
     double pitch = 90.0;
+    vgl_ellipsoid planet{VGL_WGS84_SEMI_MAJOR_AXIS, VGL_WGS84_FLATTENING};
 };
 
 inline vgl_dvec3 camera_eye(const camera& c)
 {
-    const vgl_ellipsoid e = vgl::ellipsoid_wgs84_get();
+    const vgl_ellipsoid& e = c.planet;
     const double lat = vgl::degrees_to_radians(c.latitude);
     const double lon = vgl::degrees_to_radians(c.longitude);
     return *vgl::ellipsoid_geodetic_to_ecef(e, {lat, lon, c.altitude});
